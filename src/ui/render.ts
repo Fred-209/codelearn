@@ -41,6 +41,7 @@ import type {
   RepoMap,
   Walkthrough,
 } from '../store/types';
+import { CONNECTION_KINDS } from '../scan/connections';
 import { renderDiagram } from './diagram';
 import { searchUrl, videoSearchUrl } from './links';
 
@@ -236,7 +237,7 @@ export interface AskState {
   names: Record<string, string>;
 }
 
-export type MapItemType = 'overview' | 'architecture' | 'part' | 'area' | 'flow' | 'term' | 'convention';
+export type MapItemType = 'overview' | 'architecture' | 'part' | 'area' | 'flow' | 'term' | 'convention' | 'connections';
 
 /** `refs`: the repo's files, so references in the text become links. */
 export function renderView(v: View, refs?: RefScope): string {
@@ -317,6 +318,7 @@ function renderLesson(v: Extract<View, { kind: 'lesson' }>): string {
     if (l.pitfalls.length) {
       parts.push(`<section class="box tint-orange"><h2>Watch out for</h2><ul>${l.pitfalls.map((p) => `<li>${inline(p)}</li>`).join('')}</ul></section>`);
     }
+    parts.push(renderUnknowns(l.unknowns, v.ask));
   }
 
   if (c.prereqs.length) {
@@ -456,7 +458,7 @@ export function renderQuestions(a: AskState): string {
       <p class="q">${esc(q.question)}</p>
       ${q.changed ? `<p class="trust guess">The code this answer is about has changed since it was written. <button class="link" data-action="ask-again" data-at="${esc(q.askedAt)}">Ask again</button></p>` : ''}
       <div class="body">${markdown(q.answer)}</div>
-      ${renderCitations(q.citations)}${lesson}
+      ${renderCitations(q.citations)}${renderUnknowns(q.unknowns, a, true)}${lesson}
       <div class="qa-meta"><span class="muted">${meta.join(' · ')}</span>
         <button class="link" data-action="ask-wrong" data-at="${esc(q.askedAt)}">This is wrong</button>
         <button class="link" data-action="ask-remove" data-at="${esc(q.askedAt)}">Remove</button></div>
@@ -483,6 +485,28 @@ export function renderQuestions(a: AskState): string {
           .join('')}</div></div>`
       : '';
   return `<section id="questions">${list}${next}</section>`;
+}
+
+/**
+ * "Not shown here": what an answer depends on but the code the AI saw didn't show, each with a
+ * "Look it up" button that asks it as a follow-up question with lookups. One already asked on
+ * the page says so instead.
+ */
+export function renderUnknowns(list: string[] | undefined, ask: AskState | undefined, compact = false): string {
+  if (!list?.length) return '';
+  const asked = new Set((ask?.items ?? []).map((q) => q.question.trim().toLowerCase()));
+  const items = list.map((q) => {
+    const action = !ask
+      ? ''
+      : asked.has(q.trim().toLowerCase())
+        ? ' <span class="muted">· asked below</span>'
+        : ` <button class="link" data-action="ask-lookup" data-question="${esc(q)}" title="${esc(
+            ask.lookAllowed ? 'Ask this as a follow-up question, letting the AI search and read the code. One request.' : 'Ask this as a follow-up question. One request.',
+          )}">Look it up</button>`;
+    return `<li>${inline(q)}${action}</li>`;
+  });
+  const title = compact ? '<p class="unknowns-head">Not shown in the code it read:</p>' : '<h2>Not shown here</h2><p class="muted">The code codelearn read doesn\'t answer these.</p>';
+  return `<section class="${compact ? 'unknowns compact' : 'box tint-yellow unknowns'}">${title}<ul>${items.join('')}</ul></section>`;
 }
 
 /** The box at the bottom of the tab for asking a follow-up question. */
@@ -526,6 +550,7 @@ function renderExplain(v: Extract<View, { kind: 'explain' }>): string {
   } else if (v.explanation) {
     const e = v.explanation;
     parts.push(`<section class="body">${markdown(e.body)}</section>`);
+    parts.push(renderUnknowns(e.unknowns, v.ask));
     if (e.conceptIds.length) {
       parts.push(`<section class="accent-blue"><h2>Concepts at play</h2><div class="chips">${e.conceptIds
         .map((id) => `<button class="chip" data-action="lesson" data-ref="${esc(id)}">${esc(v.names[id] ?? id)}</button>`)
@@ -602,7 +627,35 @@ function renderMapItem(v: Extract<View, { kind: 'mapItem' }>): string {
     }
     case 'convention':
       return renderConvention(m, v.id);
+    case 'connections':
+      return renderConnections(m);
   }
+}
+
+/** The hidden connections, grouped by kind, each with where it is set up. */
+export function renderConnections(m: RepoMap): string {
+  const head = `<header><div class="eyebrow">Hidden connections</div><h1>What changes code from a distance</h1>
+    <p class="lead">Code and settings that change what other code does without being called by it, so Go to Definition can't reach them. Explanations, lessons and answers use this list.</p></header>`;
+  if (!m.connections) {
+    return `${head}<div class="callout">This map was built before codelearn looked for hidden connections. Finding them takes one AI request, and the rest of the map stays as it is.</div>
+      <div class="toolbar"><button class="primary" data-action="find-connections">Find hidden connections</button></div>`;
+  }
+  const again = '<div class="toolbar"><div class="actions"><button data-action="find-connections" title="One AI request. Replaces this list.">Find them again</button></div></div>';
+  if (!m.connections.length) return `${head}<p class="muted">codelearn looked and found none.</p>${again}`;
+  const groups = (Object.keys(CONNECTION_KINDS) as (keyof typeof CONNECTION_KINDS)[])
+    .map((k) => [k, m.connections!.filter((c) => c.kind === k)] as const)
+    .filter(([, cs]) => cs.length);
+  return `${head}${groups
+    .map(
+      ([k, cs]) =>
+        `<section class="box tint-purple"><h2>${esc(CONNECTION_KINDS[k])}</h2>${cs
+          .map(
+            (c) =>
+              `<div class="part-card"><strong>${esc(c.name)}</strong> <span class="muted">· affects ${esc(c.affects)}</span><p>${inline(c.what)}</p>${c.evidence ? renderCitations([c.evidence]) : ''}</div>`,
+          )
+          .join('')}</section>`,
+    )
+    .join('')}${again}`;
 }
 
 function renderOverview(m: RepoMap): string {
@@ -613,7 +666,9 @@ function renderOverview(m: RepoMap): string {
     <section class="body">${markdown(m.overview)}</section>
     <div class="toolbar"><div class="actions">${
       parts.length ? '<button class="primary" data-action="map" data-type="architecture" data-id="">How the parts fit together</button> ' : ''
-    }<button data-action="investigate" title="One AI request: codelearn follows your question through the code and adds the answer to the map">Investigate a question…</button></div></div>
+    }<button data-action="map" data-type="connections" data-id="" title="Startup wiring, middleware, events and settings that change what other code does">Hidden connections${
+      m.connections ? ` (${m.connections.length})` : ''
+    }</button> <button data-action="investigate" title="One AI request: codelearn follows your question through the code and adds the answer to the map">Investigate a question…</button></div></div>
     ${
       parts.length
         ? `<section class="box tint-blue"><h2>Parts of the system</h2><ul>${parts
@@ -919,6 +974,9 @@ svg.diagram .arrowhead { fill: var(--vscode-foreground); fill-opacity: .7; }
 .ask-opts .seg button { padding: 2px 9px; }
 .ask-look { display: inline-flex; gap: 5px; align-items: center; cursor: pointer; }
 .ask-est { margin-left: auto; }
+.unknowns ul { margin: 4px 0 0; }
+.unknowns.compact { margin-top: 8px; font-size: .95em; }
+.unknowns-head { margin: 0; font-weight: 600; color: var(--c-yellow); }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 `;
 
@@ -948,10 +1006,10 @@ window.addEventListener('message', (ev) => {
 });
 // The ask box: Enter sends, Shift+Enter starts a new line. Depth and "Look in the code" are read when sending.
 const askForm = document.getElementById('askbox');
-const askWith = (question) => {
+const askWith = (question, forceLook) => {
   if (!askForm || askForm.dataset.busy === 'true' || !question.trim()) return false;
   const look = document.getElementById('ask-look');
-  vscode.postMessage({ action: 'ask', question: question.trim(), depth: askForm.dataset.depth, look: look && look.checked ? 'true' : '' });
+  vscode.postMessage({ action: 'ask', question: question.trim(), depth: askForm.dataset.depth, look: forceLook || (look && look.checked) ? 'true' : '', lookup: forceLook ? 'true' : '' });
   return true;
 };
 if (askForm) {
@@ -972,6 +1030,8 @@ document.addEventListener('click', (ev) => {
   if (el.tagName === 'A') ev.preventDefault();
   const action = el.dataset.action;
   if (action === 'ask-suggest') { askWith(el.dataset.question); return; }
+  // "Look it up" on something an answer couldn't see: always let the AI look in the code.
+  if (action === 'ask-lookup') { askWith(el.dataset.question, true); return; }
   if (action === 'answer') {
     const box = el.closest('.check');
     box.querySelectorAll('.opt').forEach((o) => o.classList.remove('right', 'wrong'));

@@ -4,6 +4,7 @@ import { NO_PROVIDER_HELP } from '../ai/providerChoice';
 import {
   areaDetails,
   conceptDetails,
+  connectionList,
   ConceptDetail,
   dive,
   DiveResult,
@@ -15,14 +16,15 @@ import {
   slug,
   synthesis,
 } from '../ai/normalize';
-import { areaPrompt, conceptDetailsPrompt, divePrompt, investigatePrompt, mapContext, mapPrompt, mapUpdatePrompt, synthesisPrompt } from '../ai/prompts';
+import { areaPrompt, conceptDetailsPrompt, connectionsPrompt, divePrompt, investigatePrompt, mapContext, mapPrompt, mapUpdatePrompt, synthesisPrompt } from '../ai/prompts';
 import { locateQuote, verifyAll, verifyCitation, FileLookup } from '../learn/anchor';
 import { readText } from '../learn/files';
 import { matchTokens } from '../learn/matcher';
 import { reportError, Services } from '../services';
-import type { Architecture, Area, Concept, Flow, FlowStep, GlossaryTerm, RepoMap } from '../store/types';
+import type { Architecture, Area, Concept, Flow, FlowStep, GlossaryTerm, HiddenConnection, RepoMap } from '../store/types';
 import { MAP_VERSION } from '../store/types';
 import { addOutlines } from './collect';
+import { connectionPaths, verifyConnections } from './connections';
 import { buildDigest, changedSinceMap, deploymentSummary, estimateRequests, findOccurrences, RepoFile } from './digest';
 import { mergeMapUpdate } from './mapUpdate';
 import type { RepoIndex } from './repoIndex';
@@ -37,6 +39,7 @@ const PARALLEL = 3;
 const DIVE_LOOKUPS = 12;
 const AREA_LOOKUPS = 15;
 const INVESTIGATE_LOOKUPS = 20;
+const CONNECTION_LOOKUPS = 10;
 /** Flows refreshed by "Update map" at most, when their code changed. */
 const MAX_REFRESHED_DIVES = 4;
 const JUSTIFICATION = 'codelearn reads your code to explain it to you.';
@@ -100,7 +103,8 @@ export class Scanner {
           const budget = Math.max(40_000, Math.min(deep.maxInputTokens * 2.4, 400_000));
           const digest = buildDigest(files, { repoName: folder.name, budget, index });
 
-          const quickRequests = estimateRequests(EXPECTED_CONCEPTS, BATCH);
+          // One more each for the hidden connections.
+          const quickRequests = estimateRequests(EXPECTED_CONCEPTS, BATCH) + 1;
           const thoroughRequests = quickRequests + MAX_DIVES + 2;
           const lookupsOn = vscode.workspace.getConfiguration('codelearn').get<boolean>('ai.lookups', true);
           const choice = await vscode.window.showInformationMessage(
@@ -113,7 +117,7 @@ export class Scanner {
                 `then works out how all the parts fit together. About ${thoroughRequests} AI requests` +
                 `${lookupsOn ? `, and the AI may search and read files as it goes (up to ${DIVE_LOOKUPS} lookups per flow; each round of lookups sends that request again, so expect several times the tokens of a Quick map)` : ''}. ` +
                 'Takes 10 to 20 minutes; hovers work after the first few.\n\n' +
-                `Quick: one overview with ${deep.name}, then concept descriptions with ${standard.name}. About ${quickRequests} AI requests, a few minutes.\n\n` +
+                `Quick: one overview with ${deep.name}, then concept descriptions and hidden connections with ${standard.name}. About ${quickRequests} AI requests, a few minutes.\n\n` +
                 'Lessons are written later, only when you open one. Results are saved on this computer only.',
             },
             'Thorough map',
@@ -142,6 +146,11 @@ export class Scanner {
     const details = await this.describeConcepts(skeleton.concepts, c.files, skeleton.overview, c.previous, c.hashes, c.progress, c.token);
     const map = await this.newMap(c, skeleton, model, 'quick');
     map.concepts = applyDetails(skeleton.concepts, details, c.lookup);
+    if (!c.token.isCancellationRequested) {
+      c.progress.report({ message: 'Looking for hidden connections (startup wiring, middleware, events, settings)…' });
+      const found = await this.tryConnections(map, c.files, c.index, c.token);
+      if (found) map.connections = found;
+    }
     await this.s.store.saveMap(map);
     this.s.log.info(`Quick map built: ${map.concepts.length} concepts, ${map.flows.length} flows, ${map.glossary.length} terms.`);
     vscode.window.showInformationMessage(
@@ -171,6 +180,15 @@ export class Scanner {
     let map = await this.newMap(c, survey, model, 'thorough');
     map.concepts = applyDetails(survey.concepts, details, c.lookup);
     await this.s.store.saveMap(map);
+    if (c.token.isCancellationRequested) return;
+
+    // Before the flows, so each flow is followed knowing what runs around its code.
+    c.progress.report({ message: 'Looking for hidden connections (startup wiring, middleware, events, settings)…' });
+    const connections = await this.tryConnections(map, c.files, c.index, c.token);
+    if (connections) {
+      map = { ...map, connections };
+      await this.s.store.saveMap(map);
+    }
     if (c.token.isCancellationRequested) return;
 
     const targets = survey.flows.slice(0, MAX_DIVES);
@@ -269,6 +287,87 @@ export class Scanner {
   }
 
   /**
+   * One request: the startup wiring, code that runs around other code, subscribers, settings
+   * and conventions that change what other code does. The AI reads the entry points and the
+   * files where the cross-cutting topics were found, and may look up more.
+   */
+  private async connections(map: RepoMap, files: RepoFile[], index: RepoIndex, token: vscode.CancellationToken): Promise<HiddenConnection[]> {
+    const lookups = await this.s.files.lookups(CONNECTION_LOOKUPS);
+    const sources = sourcesFor(files, connectionPaths(files, index), lookups ? 40_000 : 60_000, 160);
+    if (sources.length === 0) return [];
+    const { value } = await completeJson(
+      this.s.ai,
+      {
+        slot: 'standard',
+        ...connectionsPrompt(sources, mapContext({ ...map, connections: undefined }), deploymentSummary(files, 6, 10), this.s.store.getProfile()),
+        justification: JUSTIFICATION,
+        purpose: 'build map: hidden connections',
+        lookups,
+      },
+      connectionList,
+      token,
+    );
+    return verifyConnections(value, makeLookup(files));
+  }
+
+  /** The hidden connections, or undefined when the request failed (the map is still saved). */
+  private async tryConnections(map: RepoMap, files: RepoFile[], index: RepoIndex, token: vscode.CancellationToken): Promise<HiddenConnection[] | undefined> {
+    try {
+      return await this.connections(map, files, index, token);
+    } catch (e) {
+      if (!token.isCancellationRequested) this.s.log.warn(`Looking for hidden connections failed: ${e instanceof Error ? e.message : e}`);
+      return undefined;
+    }
+  }
+
+  /**
+   * "Find hidden connections": adds them to the map as it is, or finds them again. For maps
+   * built before codelearn looked for them, so they don't need building again.
+   */
+  async findConnections(): Promise<HiddenConnection[] | undefined> {
+    const map = await this.mapForChange();
+    if (!map) return undefined;
+    const standard = await this.s.ai.modelFor('standard');
+    if (!standard) {
+      reportError(this.s, 'Cannot look for hidden connections', new AIUnavailableError(NO_PROVIDER_HELP));
+      return undefined;
+    }
+    const lookupsOn = vscode.workspace.getConfiguration('codelearn').get<boolean>('ai.lookups', true);
+    const ok = await vscode.window.showInformationMessage(
+      map.connections ? 'Find the hidden connections again?' : 'Find hidden connections?',
+      {
+        modal: true,
+        detail:
+          'codelearn looks for code and settings that change what other code does without being called by it: startup wiring, middleware and pipeline behaviors, ' +
+          'event subscribers and jobs, settings, and things found by naming. Explanations, lessons and answers then use them instead of saying "the code doesn\'t show".\n\n' +
+          `One AI request with ${standard.name}${lookupsOn ? `, and the AI may search and read up to ${CONNECTION_LOOKUPS} files (each round of lookups sends the request again)` : ''}. The rest of the map stays as it is.`,
+      },
+      'Find connections',
+    );
+    if (ok !== 'Find connections') return undefined;
+    this.running = true;
+    try {
+      return await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: 'codelearn: looking for hidden connections…', cancellable: true },
+        async (_progress, token) => {
+          const snap = await this.s.files.get();
+          const found = await this.connections(map, snap.files, this.s.files.index(snap), token);
+          if (token.isCancellationRequested) return undefined;
+          const latest = (await this.s.store.getMap()) ?? map;
+          await this.s.store.saveMap({ ...latest, connections: found });
+          vscode.window.showInformationMessage(`codelearn found ${found.length} hidden ${found.length === 1 ? 'connection' : 'connections'}. Explanations and answers will use them from now on.`);
+          return found;
+        },
+      );
+    } catch (e) {
+      reportError(this.s, 'Looking for hidden connections failed', e);
+      return undefined;
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /**
    * Brings the map up to date with the files that changed since it was built: finds new
    * concepts, terms and flows in them (one request), drops ones whose code is gone, re-describes
    * concepts the changes touch, and follows again the flows whose code changed. Re-checks every
@@ -309,15 +408,20 @@ export class Scanner {
     const stale = previous.flows
       .filter((f) => f.steps?.length && [...f.files, ...f.steps.map((st) => st.file)].some((p) => changed.has(p)))
       .slice(0, MAX_REFRESHED_DIVES);
-    const requests = (changedText.length ? 1 : 0) + Math.ceil(touched.length / BATCH) + stale.length;
+    // Found again when code they point at changed, and found for the first time on older maps.
+    const rewire = !previous.connections || previous.connections.some((c) => c.evidence && changed.has(c.evidence.file));
+    const requests = (changedText.length ? 1 : 0) + Math.ceil(touched.length / BATCH) + stale.length + (rewire ? 1 : 0);
     const ok = await vscode.window.showInformationMessage(
       `${changed.size} files changed since the map was built.`,
       {
         modal: true,
         detail:
-          `codelearn will look for new concepts, terms and flows in the changed files, refresh ${touched.length} existing concepts` +
-          `${stale.length ? ` and follow ${stale.length} changed ${stale.length === 1 ? 'flow' : 'flows'} through the code again` : ''}, ` +
-          `using ${standardName}: about ${requests} AI requests, plus one per 8 new concepts it finds.`,
+          `codelearn will ${andList([
+            'look for new concepts, terms and flows in the changed files',
+            `refresh ${touched.length} existing concepts`,
+            stale.length ? `follow ${stale.length} changed ${stale.length === 1 ? 'flow' : 'flows'} through the code again` : '',
+            rewire ? (previous.connections ? 'look for hidden connections again' : 'look for hidden connections (startup wiring, middleware, events, settings)') : '',
+          ])}, ` + `using ${standardName}: about ${requests} AI requests, plus one per 8 new concepts it finds.`,
       },
       'Update map',
     );
@@ -367,9 +471,16 @@ export class Scanner {
       });
     }
 
+    let connections = previous.connections && verifyConnections(previous.connections, lookup);
+    if (rewire && !token.isCancellationRequested) {
+      progress.report({ message: 'Looking for hidden connections…' });
+      connections = (await this.tryConnections({ ...previous, flows }, files, index, token)) ?? connections;
+    }
+
     const git = await this.s.store.gitState();
     const map: RepoMap = {
       ...previous,
+      ...(connections ? { connections } : {}),
       ...skeleton,
       flows,
       concepts: applyDetails(skeleton.concepts, details, lookup),
@@ -595,6 +706,12 @@ interface BuildContext {
 }
 
 /** Runs `fn` over `items`, at most `size` at a time, keeping the order of results. */
+/** "a, b and c", skipping empty parts. */
+export function andList(parts: string[]): string {
+  const p = parts.filter(Boolean);
+  return p.length <= 1 ? (p[0] ?? '') : `${p.slice(0, -1).join(', ')} and ${p[p.length - 1]}`;
+}
+
 export async function pool<T, R>(items: T[], size: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
   let next = 0;

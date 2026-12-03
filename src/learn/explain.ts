@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { completeJson } from '../ai/provider';
-import { citations, nextQuestions, obj, slug, str, strs } from '../ai/normalize';
+import { citations, nextQuestions, obj, slug, str, strs, unknowns } from '../ai/normalize';
 import { explainPrompt, quickExplainPrompt, Zoom } from '../ai/prompts';
 import type { Services } from '../services';
 import { hash } from '../store/store';
@@ -10,6 +10,7 @@ import { numbered } from '../scan/digest';
 import { defaultScope, enclosingLabel, Scope } from './codeScope';
 import { calledDefinitions, quickContext } from './codeContext';
 import { placesFor, placesText } from './places';
+import { connectionsText } from '../scan/connections';
 
 /** Lookups for "What's happening here?": a few, to check what the code around doesn't show. */
 const EXPLAIN_LOOKUPS = 6;
@@ -19,8 +20,10 @@ function normalizeExplanation(v: unknown, model: string): Explanation {
   const body = str(o.body);
   if (!body) throw new Error('The AI reply had no explanation.');
   const next = nextQuestions(o.next);
+  const open = unknowns(o.unknowns);
   return {
     ...(next.length ? { next } : {}),
+    ...(open.length ? { unknowns: open } : {}),
     title: str(o.title) || 'Explanation',
     body,
     conceptIds: strs(o.conceptIds).map(slug).slice(0, 12),
@@ -120,6 +123,8 @@ export class Explainer {
       extra = await this.flowContext(file, map);
     }
     if (where) extra = `${where}\n${extra}`;
+    const hidden = connectionsText(map?.connections, file);
+    if (hidden) extra += `\n\n${hidden}`;
 
     const { value, model } = await completeJson(
       this.s.ai,
@@ -150,13 +155,16 @@ export class Explainer {
     const text = doc.lineAt(Math.max(0, Math.min(line - 1, doc.lineCount - 1))).text;
     const col = Math.max(0, wordColumn(text, word));
     const pos = new vscode.Position(Math.max(0, Math.min(line - 1, doc.lineCount - 1)), col);
-    const ctx = await quickContext(doc, pos, await this.s.store.getMap());
+    const map = await this.s.store.getMap();
+    const ctx = await quickContext(doc, pos, map);
     const context = numberedRange(doc, line - 9, line + 7);
+    // A short version: quick explains are frequent and use the Fast model.
+    const hidden = connectionsText(map?.connections, relPath(uri), 1200);
     const { value, model } = await completeJson(
       this.s.ai,
       {
         slot: 'fast',
-        ...quickExplainPrompt(word, relPath(uri), context, this.s.store.getProfile(), ctx.text),
+        ...quickExplainPrompt(word, relPath(uri), context, this.s.store.getProfile(), [ctx.text, hidden].filter(Boolean).join('\n\n')),
         justification: 'codelearn explains the code you are reading.',
         purpose: `quick explain: ${word}`,
       },

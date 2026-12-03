@@ -573,6 +573,20 @@ export const TOPICS: TopicDef[] = [
     path: /(^|\/|[a-z])(jobs?|workers?|queues?|schedul\w*|cron|background|consumers?|subscribers?|hosted|listeners?)(\/|\.|[A-Z]|$)/i,
     code: /\b(BackgroundService|IHostedService|Hangfire|Quartz|setInterval|ServiceBus|Kafka|RabbitMQ|celery|BullMQ|new Worker\(|postMessage)\b|\bcron\b/,
   },
+  {
+    // Code that changes what other code does without being called by it: registration at
+    // startup, and code that runs around other code. Go to Definition can't reach it.
+    id: 'wiring',
+    name: 'Startup wiring and code that runs around other code',
+    path: /(^|\/|[a-z])(startup|bootstrap|composition|container|ioc|middlewares?|interceptors?|pipelines?|behaviou?rs?|filters?|guards?|decorators?|plugins?|providers?|registrations?|dependency-?injection)(\/|\.|[A-Z]|$)/i,
+    code: /\b(AddScoped|AddTransient|AddSingleton|TryAdd\w+|AddHostedService|AddMediatR|AddValidatorsFromAssembl\w*|AddDbContext|AddHttpClient|AddControllers|AddOpenBehavior|AddBehavior|IPipelineBehavior|UseMiddleware|IMiddleware|RequestDelegate|IActionFilter|IAsyncActionFilter|ActionFilterAttribute|IExceptionFilter|IInterceptor|HttpInterceptor|CanActivate|APP_INITIALIZER|APP_INTERCEPTOR|APP_GUARD|createContext|applyMiddleware|configureStore|bindingHandlers|components\.register|registerSingleton|TransactionScope|BeginTransaction|IUnitOfWork|UnitOfWork|SaveChangesInterceptor)\b|\bapp\.use\(|\.Provider\b|@(Injectable|Module|Aspect|Around|Bean|Configuration|EventListener|receiver)\b|\bproviders\s*:|@app\.(before|after)_request|\bMIDDLEWARE\s*=/,
+  },
+  {
+    id: 'events',
+    name: 'Events, messages and subscriptions',
+    path: /(^|\/|[a-z])(events?|listeners?|subscribers?|subscriptions?|signals?|notifications?|consumers?|webhooks?)(\/|\.|[A-Z]|$)/i,
+    code: /\b(INotificationHandler|INotification|IEventHandler|IConsumer|IIntegrationEvent|DomainEvent\w*|addEventListener|EventEmitter|dispatchEvent|PubSub|ServiceBusProcessor|@OnEvent|@Subscribe)\b|\.(subscribe|emit|publish|Publish)\(|\bsignals\.\w+\.connect\(/,
+  },
 ];
 
 function probeTopics(code: RepoFile[], importance: Map<string, number>): Topic[] {

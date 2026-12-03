@@ -285,3 +285,73 @@ describe('map pages', () => {
     expect(html).toContain('<span class="chip-kind">area</span>Users');
   });
 });
+
+describe('Not shown here and hidden connections', () => {
+  const ask = {
+    topic: 'lines 1-10 of a.cs',
+    items: [{ question: 'Which container is used?', answer: 'The built-in one.', citations: [], model: 'm', askedAt: '2026-12-03T00:00:00Z', depth: 'standard' as const }],
+    suggestions: [],
+    depth: 'standard' as const,
+    look: false,
+    lookAllowed: true,
+    estimate: { look: '~5k tokens', plain: '~2k tokens' },
+    names: {},
+  };
+  const explanation = {
+    title: 'Approve a transfer',
+    body: 'The handler loads the transfer.',
+    conceptIds: [],
+    citations: [],
+    generatedAt: '2026-12-03T00:00:00Z',
+    model: 'm',
+    unknowns: ['Is a transaction opened around this handler?', 'Which container is used?'],
+  };
+
+  it('lists what an explanation could not see, with Look it up for ones not asked yet', () => {
+    const html = renderView({ kind: 'explain', file: 'a.cs', lines: 'lines 1-10', zoom: 'line', explanation, names: {}, ask });
+    expect(html).toContain('Not shown here');
+    expect(html).toContain('data-action="ask-lookup" data-question="Is a transaction opened around this handler?"');
+    expect(html).not.toContain('data-question="Which container is used?"');
+    expect(html).toContain('asked below');
+  });
+
+  it('shows nothing when nothing is missing', () => {
+    const html = renderView({ kind: 'explain', file: 'a.cs', lines: 'lines 1-10', zoom: 'line', explanation: { ...explanation, unknowns: undefined }, names: {}, ask });
+    expect(html).not.toContain('Not shown here');
+  });
+
+  const base: RepoMap = {
+    version: 3,
+    repoName: 'bank',
+    generatedAt: '2026-12-03T00:00:00Z',
+    model: 'm',
+    overview: 'A bank.',
+    areas: [],
+    flows: [],
+    concepts: [],
+    glossary: [],
+    conventions: [],
+    fileHashes: {},
+  };
+
+  it('offers to find hidden connections on an older map', () => {
+    const html = renderView({ kind: 'mapItem', map: base, type: 'connections', id: '' });
+    expect(html).toContain('data-action="find-connections"');
+    expect(html).toContain('built before codelearn looked');
+  });
+
+  it('groups hidden connections by kind with their evidence', () => {
+    const map: RepoMap = {
+      ...base,
+      connections: [
+        { kind: 'around', name: 'Transaction behavior', what: 'Wraps each command in a transaction.', affects: 'every MediatR command', paths: [], evidence: { file: 'src/Program.cs', line: 4, verified: true } },
+        { kind: 'outside', name: 'APIM policies', what: 'Rate limits calls.', affects: 'all API calls', paths: [] },
+      ],
+    };
+    const html = renderView({ kind: 'mapItem', map, type: 'connections', id: '' });
+    expect(html).toContain('Runs around other code');
+    expect(html).toContain('Outside this repository');
+    expect(html).toContain('src/Program.cs');
+    expect(renderView({ kind: 'mapItem', map, type: 'overview', id: '' })).toContain('Hidden connections (2)');
+  });
+});

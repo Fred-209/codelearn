@@ -136,6 +136,10 @@ export function activate(context: vscode.ExtensionContext): CodelearnTestApi {
       const flow = await scanner.investigate(question.trim());
       if (flow) await panel.openMapItem('flow', flow.id);
     }),
+    cmd('codelearn.findConnections', async () => {
+      const found = await scanner.findConnections();
+      if (found) await panel.openMapItem('connections', '');
+    }),
     cmd('codelearn.exploreArea', async (arg: unknown) => {
       // From the tree's inline button we get the tree node; from the panel, an area id.
       const id = typeof arg === 'string' ? arg : ((arg as { item?: vscode.TreeItem })?.item?.id ?? '').replace(/^area:/, '');

@@ -1,11 +1,12 @@
 import * as vscode from 'vscode';
-import { citations, nextQuestions, obj, str } from '../ai/normalize';
+import { citations, nextQuestions, obj, str, unknowns } from '../ai/normalize';
 import { askPrompt } from '../ai/prompts';
 import { completeJson } from '../ai/provider';
 import type { Services } from '../services';
 import { hash } from '../store/store';
 import type { AskDepth, QuestionAnswer } from '../store/types';
 import { verifyOnDisk } from './files';
+import { connectionsText } from '../scan/connections';
 import { ASK_LOOKUPS, clip, historyFor } from './questionText';
 
 /** The page a question is asked on: where its questions are saved, and the code it is about. */
@@ -16,6 +17,8 @@ export interface AskPage {
   topic: string;
   /** The code the page is about, line-numbered. When it changes, saved answers are flagged. */
   code?: string;
+  /** The file the page is about, if one: hidden connections limited to other code are left out. */
+  file?: string;
 }
 
 /** A saved answer, and whether the code it is about has changed since. */
@@ -55,7 +58,7 @@ export class Questions {
   /** Asks the AI. `extra` is the page's own text; `earlier` the questions already on the page. */
   async ask(page: AskPage, extra: string, question: string, opts: AskOptions, earlier: QuestionAnswer[], token?: vscode.CancellationToken): Promise<QuestionAnswer> {
     const map = await this.s.store.getMap();
-    const context = [page.code ? `Code:\n\`\`\`\n${clip(page.code, 14_000)}\n\`\`\`` : '', extra].filter(Boolean).join('\n\n');
+    const context = [page.code ? `Code:\n\`\`\`\n${clip(page.code, 14_000)}\n\`\`\`` : '', extra, connectionsText(map?.connections, page.file, 2000)].filter(Boolean).join('\n\n');
     const lookups = opts.look ? await this.s.files.lookups(ASK_LOOKUPS) : undefined;
     const { value, model, tokens, lookups: used } = await completeJson(
       this.s.ai,
@@ -74,7 +77,7 @@ export class Questions {
         const o = obj(v);
         const answer = str(o.answer);
         if (!answer) throw new Error('The AI reply had no answer.');
-        return { answer, citations: citations(o.citations).slice(0, 5), next: nextQuestions(o.next), lesson: str(o.lesson) };
+        return { answer, citations: citations(o.citations).slice(0, 5), next: nextQuestions(o.next), lesson: str(o.lesson), unknowns: unknowns(o.unknowns) };
       },
       token,
     );
@@ -91,6 +94,7 @@ export class Questions {
       ...(page.code !== undefined ? { codeHash: hash(page.code) } : {}),
       ...(value.next.length ? { next: value.next } : {}),
       ...(value.lesson ? { lesson: value.lesson } : {}),
+      ...(value.unknowns.length ? { unknowns: value.unknowns } : {}),
     };
   }
 

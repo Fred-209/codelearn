@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { completeJson } from '../ai/provider';
-import { checkQuestion, comparison, list, nextQuestions, obj, patterns, slug, str, strs } from '../ai/normalize';
+import { checkQuestion, comparison, list, nextQuestions, obj, patterns, slug, str, strs, unknowns } from '../ai/normalize';
 import { lessonPrompt } from '../ai/prompts';
 import type { Services } from '../services';
 import { hash } from '../store/store';
@@ -9,6 +9,7 @@ import { checkedDocs } from './docLinks';
 import { ExampleSearch, examplesText, searchExamples } from './examples';
 import { readText } from './files';
 import { matchTokens } from './matcher';
+import { connectionsText } from '../scan/connections';
 
 /** Kinds whose lessons don't depend on the repo, so they're saved once and shared by every repo. */
 const GENERAL_KINDS = new Set(['language', 'library', 'pattern', 'tooling']);
@@ -97,6 +98,7 @@ export class Lessons {
           next: nextQuestions(o.next),
           docsSite: str(o.docsSite),
           docs: Array.isArray(o.docs) ? (o.docs as { title?: unknown; url?: unknown }[]) : [],
+          unknowns: general ? [] : unknowns(o.unknowns),
         };
       },
       token,
@@ -119,6 +121,7 @@ export class Lessons {
       ...(value.patterns.length ? { patterns: value.patterns } : {}),
       ...(docs.length ? { docs } : {}),
       ...(value.next.length ? { next: value.next } : {}),
+      ...(value.unknowns.length ? { unknowns: value.unknowns } : {}),
     };
     await this.s.store.saveLesson(lesson, general);
     return lesson;
@@ -146,6 +149,8 @@ export class Lessons {
     }
     const found = examplesText(await this.examples(concept));
     if (found) parts.push(found);
+    const hidden = connectionsText(map?.connections, undefined, 2000);
+    if (hidden) parts.push(hidden);
     return parts.join('\n\n');
   }
 }
