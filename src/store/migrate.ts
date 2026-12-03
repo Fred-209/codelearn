@@ -1,7 +1,7 @@
 // Upgrades saved data from older versions of codelearn, so a new release never makes you
 // rebuild a map or regenerate lessons. Pure, so every migration can be unit tested.
 
-import type { Explanation, Lesson, RepoMap, Walkthrough } from './types';
+import type { AskDepth, Explanation, Lesson, QuestionAnswer, QuestionThread, RepoMap, Walkthrough } from './types';
 import { MAP_VERSION } from './types';
 
 type Raw = Record<string, unknown>;
@@ -74,6 +74,25 @@ export function migrateLesson(raw: unknown): Lesson | undefined {
 export function migrateExplanation(raw: unknown): Explanation | undefined {
   if (!isObj(raw) || typeof raw.body !== 'string') return undefined;
   return { ...(raw as unknown as Explanation), conceptIds: arr(raw.conceptIds), citations: arr(raw.citations), title: str(raw.title, 'Explanation') };
+}
+
+/** A saved question thread, dropping entries that are missing their question or answer. */
+export function migrateQuestions(raw: unknown, key: string): QuestionThread {
+  if (!isObj(raw)) return { key, items: [] };
+  const items = arr<Record<string, unknown>>(raw.items)
+    .filter((q) => isObj(q) && typeof q.question === 'string' && typeof q.answer === 'string')
+    .map((q) => {
+      const depth: AskDepth = q.depth === 'fast' || q.depth === 'deep' ? q.depth : 'standard';
+      return {
+        ...(q as unknown as QuestionAnswer),
+        citations: arr<QuestionAnswer['citations'][number]>(q.citations),
+        model: str(q.model),
+        askedAt: str(q.askedAt),
+        depth,
+        next: arr<unknown>(q.next).filter((n): n is string => typeof n === 'string'),
+      };
+    });
+  return { key, items };
 }
 
 export function migrateWalkthrough(raw: unknown): Walkthrough | undefined {

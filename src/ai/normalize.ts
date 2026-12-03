@@ -386,3 +386,12 @@ export function conceptDetails(v: unknown): ConceptDetail[] {
     return { id: slug(id), hover, usage: str(o.usage), citations: citations(o.citations) };
   });
 }
+
+/** Suggested follow-up questions: a few short ones, no duplicates. */
+export function nextQuestions(v: unknown): string[] {
+  const seen = new Set<string>();
+  return strs(v)
+    .map((q) => q.replace(/\s+/g, ' '))
+    .filter((q) => q.length >= 4 && q.length <= 140 && !seen.has(q.toLowerCase()) && seen.add(q.toLowerCase()))
+    .slice(0, 3);
+}

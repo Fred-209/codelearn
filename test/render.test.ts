@@ -33,7 +33,7 @@ const lesson: Lesson = {
 
 describe('renderView', () => {
   it('renders a lesson without letting model HTML through', () => {
-    const html = renderView({ kind: 'lesson', concept, depth: 'standard', status: 'new', lesson, answers: [], names: { lambdas: 'Lambdas' } });
+    const html = renderView({ kind: 'lesson', concept, depth: 'standard', status: 'new', lesson, names: { lambdas: 'Lambdas' } });
     expect(html).toContain('<h1>LINQ</h1>');
     expect(html).not.toContain('<script>alert');
     expect(html).toContain('&lt;script&gt;');
@@ -46,7 +46,7 @@ describe('renderView', () => {
   });
 
   it('offers "rusty" instead of "I know this" for known concepts', () => {
-    const html = renderView({ kind: 'lesson', concept, depth: 'refresher', status: 'known', lesson, answers: [], names: {} });
+    const html = renderView({ kind: 'lesson', concept, depth: 'refresher', status: 'known', lesson, names: {} });
     expect(html).toContain("I'm rusty on this");
   });
 
@@ -125,7 +125,7 @@ describe('lessons tied to the code', () => {
   };
 
   it('shows real examples with line numbers, the matching line marked', () => {
-    const html = renderView({ kind: 'lesson', concept, depth: 'standard', status: 'new', lesson, answers: [], names: {}, examples });
+    const html = renderView({ kind: 'lesson', concept, depth: 'standard', status: 'new', lesson, names: {}, examples });
     expect(html).toContain('<h2>In this codebase</h2>');
     expect(html).toContain('Searched 120 files for <code>.Where(</code>, <code>Where</code>: used in 4.');
     expect(html).toContain('data-file="src/Orders/List.cs" data-line="12">src/Orders/List.cs:12');
@@ -136,7 +136,7 @@ describe('lessons tied to the code', () => {
   });
 
   it('says it is still looking, then what it searched for when nothing turned up', () => {
-    const searching = renderView({ kind: 'lesson', concept, depth: 'standard', status: 'new', lesson, answers: [], names: {}, searching: true });
+    const searching = renderView({ kind: 'lesson', concept, depth: 'standard', status: 'new', lesson, names: {}, searching: true });
     expect(searching).toContain('Looking for examples');
     const none = renderView({
       kind: 'lesson',
@@ -144,7 +144,6 @@ describe('lessons tied to the code', () => {
       depth: 'standard',
       status: 'new',
       lesson,
-      answers: [],
       names: {},
       examples: { ...examples, matched: 0, examples: [], more: [] },
     });
@@ -156,7 +155,7 @@ describe('lessons tied to the code', () => {
       { title: 'LINQ overview', url: 'https://learn.microsoft.com/dotnet/csharp/linq/', checked: true },
       { title: 'Sneaky', url: 'javascript:alert(1)' },
     ];
-    const html = renderView({ kind: 'lesson', concept, depth: 'standard', status: 'new', lesson: { ...lesson, docs }, answers: [], names: {} });
+    const html = renderView({ kind: 'lesson', concept, depth: 'standard', status: 'new', lesson: { ...lesson, docs }, names: {} });
     expect(html).toContain('<a href="https://learn.microsoft.com/dotnet/csharp/linq/">LINQ overview</a>');
     expect(html).toContain('✓ checked');
     expect(html).not.toContain('javascript:');
