@@ -27,6 +27,7 @@ const TEACHER = [
   'Write plain, specific English: short sentences, concrete examples, no filler, no hype.',
   'Accuracy matters more than coverage. Only state facts about THIS repository that the provided code supports.',
   'When you refer to repository code, cite it with the workspace-relative file path, the 1-based line number, and a short EXACT quote copied from that line (10-60 characters). Never invent quotes.',
+  'In Markdown text, write file paths workspace-relative in backticks, with the line or range when you mean specific lines (e.g. `src/users/service.ts:42` or `src/users/service.ts:42-58`), and write names of classes, functions and methods in backticks (e.g. `UsersService.signIn`), so the learner can click through to them.',
   'If you are unsure about something, say so plainly instead of guessing.',
   'Never invent URLs.',
 ].join('\n');

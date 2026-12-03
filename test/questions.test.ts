@@ -5,7 +5,8 @@ import { nextQuestions } from '../src/ai/normalize';
 import { estimateText, estimateTokens, historyFor, mapItemContext, suggestions } from '../src/learn/questionText';
 import { migrateQuestions } from '../src/store/migrate';
 import type { QuestionAnswer, RepoMap } from '../src/store/types';
-import { renderAskBox, renderQuestions, renderView, type AskState } from '../src/ui/render';
+import { CodeRefIndex } from '../src/learn/codeRefs';
+import { renderAskBox, renderQuestions, renderView, withRefs, type AskState } from '../src/ui/render';
 
 const qa = (question: string, extra: Partial<QuestionAnswer & { changed: boolean }> = {}): QuestionAnswer => ({
   question,
@@ -136,6 +137,13 @@ describe('rendering questions', () => {
     expect(html).toContain('>LINQ</button>');
     expect(html).toContain('Your questions (1)');
     expect(html).toContain('data-action="ask-wrong"');
+  });
+
+  it('links file references in answers, also when patched in after the page loads', () => {
+    const index = new CodeRefIndex([{ path: 'src/users.ts', text: 'a\nb\nc\n' }]);
+    const html = withRefs({ index }, () => renderQuestions(state({ items: [qa('Where?', { answer: 'See src/users.ts:2 for it.' })] })));
+    expect(html).toMatch(/<a class="ref"[^>]*data-file="src\/users.ts"[^>]*data-line="2"/);
+    expect(renderQuestions(state({ items: [qa('Where?', { answer: 'See src/users.ts:2 for it.' })] }))).not.toContain('class="ref"');
   });
 
   it('flags answers whose code changed, and shows a failed question with Try again', () => {
