@@ -118,3 +118,7 @@ To publish a release, push a tag such as `v0.1.0`, or run the Release workflow f
 - **Personal notes** on lines and concepts, exportable to Markdown.
 - **Practice tasks** in the real repo, with a review of your attempt.
 - More AI providers (an API key, or a local model) behind the same provider interface.
+
+## License
+
+[MIT](LICENSE)
