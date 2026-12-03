@@ -4,7 +4,7 @@
   "description": "Learn an unfamiliar codebase from inside VS Code: an architecture map, flows followed through the code, teaching hovers, lessons with real examples and walkthroughs, written by GitHub Copilot or Claude Code.",
   "version": "0.2.0",
   "publisher": "fred-209",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "private": true,
   "repository": {
     "type": "git",
