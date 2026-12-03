@@ -37,6 +37,8 @@ function mapItemTitle(map: RepoMap, type: MapItemType, id: string): string {
       return map.flows.find((f) => f.id === id)?.name ?? 'Flow';
     case 'term':
       return id;
+    case 'connections':
+      return 'Hidden connections';
     default:
       return map.conventions[Number(id)]?.rule ?? 'Convention';
   }
@@ -181,6 +183,7 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
     const key = zoom === 'line' ? `explain:line:${file}:${target.label ?? `${target.startLine + 1}-${target.endLine + 1}`}${target.focus ? `:${hash(target.focus)}` : ''}` : `explain:${zoom}:${file}`;
     await this.enterPage({
       key,
+      file,
       topic: zoom === 'line' ? `${file}, ${lines}` : zoom === 'file' ? `the file ${file}` : `the bigger flow ${file} is part of`,
       code: await this.explainer.askCode(zoom, target).catch(() => undefined),
       extra: (v) => {
@@ -211,6 +214,7 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
     const doc = await vscode.workspace.openTextDocument(uri);
     await this.enterPage({
       key: `quick:${relPath(uri)}:${word}`,
+      file: relPath(uri),
       topic: `"${word}" in ${relPath(uri)}, line ${line}`,
       code: numberedRange(doc, line - 9, line + 7),
       extra: (v) => (v.kind === 'explain' && v.explanation ? `What codelearn said about "${word}":\n${v.explanation.body}` : ''),
@@ -279,6 +283,7 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
       : undefined;
     await this.enterPage({
       key: `walk:${w.id}:${state.index}`,
+      file: step.file,
       topic: `step ${state.index + 1} of the walkthrough "${w.title}" (${step.file}:${step.line})`,
       code: code && `${step.file}\n${code}`,
       extra: () =>
@@ -423,7 +428,7 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
     this.patch('questions', withRefs(refs && { index: refs }, () => renderQuestions(ask)), scroll);
   }
 
-  private async askQuestion(question: string, opts: AskOptions, replaces?: string): Promise<void> {
+  private async askQuestion(question: string, opts: AskOptions, replaces?: string, remember = true): Promise<void> {
     const p = this.askPage;
     const view = this.view;
     if (!p || !view || !question.trim()) return;
@@ -435,7 +440,7 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
     const pending: PendingQuestion = { key: p.key, question, opts, replaces };
     this.asking = pending;
     // A "This is wrong" retry uses the Deep model; don't make that the default for next time.
-    if (!opts.feedback) await this.s.store.setAskPrefs({ depth: opts.depth, look: opts.look });
+    if (!opts.feedback && remember) await this.s.store.setAskPrefs({ depth: opts.depth, look: opts.look });
     this.patchQuestions(true);
     this.postBusy(true);
     this.askWork?.cancel();
@@ -480,7 +485,8 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
     switch (m.action) {
       case 'ask': {
         const depth: AskDepth = m.depth === 'fast' || m.depth === 'deep' ? m.depth : 'standard';
-        return this.askQuestion(m.question ?? '', { depth, look: m.look === 'true' });
+        // "Look it up" always looks in the code, without changing the box's own setting.
+        return this.askQuestion(m.question ?? '', { depth, look: m.look === 'true' }, undefined, m.lookup !== 'true');
       }
       case 'ask-again':
         if (q) return this.askQuestion(q.question, { depth: q.depth, look: prefs.look }, q.askedAt);
@@ -663,6 +669,9 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
         return;
       case 'build-map':
         await vscode.commands.executeCommand('codelearn.buildMap');
+        return;
+      case 'find-connections':
+        await vscode.commands.executeCommand('codelearn.findConnections');
         return;
       case 'walk-flow':
         return this.actions.walkFlow(m.id);

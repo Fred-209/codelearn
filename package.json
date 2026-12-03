@@ -48,6 +48,12 @@
         "icon": "$(question)"
       },
       {
+        "command": "codelearn.findConnections",
+        "title": "Find hidden connections",
+        "category": "codelearn",
+        "icon": "$(plug)"
+      },
+      {
         "command": "codelearn.exploreArea",
         "title": "Explore deeper",
         "category": "codelearn",

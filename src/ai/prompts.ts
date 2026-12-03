@@ -1,7 +1,8 @@
 // Prompt text for every AI request codelearn makes. Pure, so prompts can be read
 // and tested in one place.
 
-import type { Area, Concept, Depth, Flow, LearnerProfile, RepoMap } from '../store/types';
+import type { Area, Concept, Depth, Flow, HiddenConnection, LearnerProfile, RepoMap } from '../store/types';
+import { connectionsText } from '../scan/connections';
 import type { Occurrence } from '../scan/digest';
 
 const EXPERIENCE: Record<LearnerProfile['experience'], string> = {
@@ -33,6 +34,13 @@ const TEACHER = [
 ].join('\n');
 
 const JSON_ONLY = 'Reply with ONLY a JSON object matching the schema. No prose before or after it.';
+
+/** For replies with an "unknowns" list: open points go there once, not as hedges through the text. */
+const UNKNOWNS_RULE =
+  'Write the text about what the code shows. When the answer depends on something you could not see (in the code given, the hidden connections, or code you looked up), don\'t guess, and don\'t scatter hedges like "the file doesn\'t show" through the text: list each such point once in "unknowns". If it lives outside this repository (another service, cloud settings, a database schema kept elsewhere), say that once, plainly, in the text instead.';
+
+const UNKNOWNS_FIELD =
+  '"unknowns": string[]           // 0-3 things this depends on that you could not see, each a short question the learner could look up, e.g. "Is a database transaction opened around this handler?"; [] when nothing is missing';
 
 const CITATION_SCHEMA = '{ "file": string, "line": number, "quote": string }';
 
@@ -114,7 +122,7 @@ ${JSON_ONLY}`,
 }
 
 /** The map so far, for prompts that work on one part of it. */
-export function mapContext(map: Pick<RepoMap, 'overview' | 'architecture' | 'areas' | 'flows'>): string {
+export function mapContext(map: Pick<RepoMap, 'overview' | 'architecture' | 'areas' | 'flows'> & { connections?: HiddenConnection[] }): string {
   const lines = [`Repository overview: ${map.overview}`];
   const a = map.architecture;
   if (a?.parts.length) {
@@ -123,6 +131,8 @@ export function mapContext(map: Pick<RepoMap, 'overview' | 'architecture' | 'are
   }
   if (map.areas.length) lines.push(`Areas: ${map.areas.map((x) => `${x.name} (${x.paths.slice(0, 3).join(', ')})`).join('; ')}`);
   if (map.flows.length) lines.push(`Flows already mapped: ${map.flows.map((f) => f.name).join('; ')}`);
+  const hidden = connectionsText(map.connections, undefined, 1800);
+  if (hidden) lines.push(hidden);
   return lines.join('\n');
 }
 
@@ -220,6 +230,49 @@ Produce JSON with this schema:
   "overview": string,            // 4-8 sentences
   "architecture": ${ARCHITECTURE_SCHEMA},
   "areas": [{ "id": string, "name": string, "summary": string, "paths": string[], "details": string, "keyFiles": [{ "file": string, "role": string }] }]  // keep the survey's ids where an area is the same; details is Markdown, 60-200 words; 3-8 key files each
+}
+${JSON_ONLY}`,
+  };
+}
+
+/**
+ * Hidden connections: code and settings that change what other code does without being called
+ * by it. Sent with explanations later, so they can say what runs around the code instead of
+ * "the file doesn't show".
+ */
+export function connectionsPrompt(sources: { file: string; code: string }[], context: string, deployment: string, profile: LearnerProfile | undefined) {
+  return {
+    system: `${TEACHER}\n\n${learnerText(profile)}`,
+    user: `Find the hidden connections in this repository: code and settings that change what other code does without that code calling them, so someone reading the affected code can't reach them with Go to Definition. Later, explanations of the code get this list, so they can say what really happens around a piece of code.
+
+Look for:
+- startup: where dependencies, services, routes, components, handlers or plugins are registered, and which implementation is chosen
+- around: code that runs around other code, such as middleware, pipeline behaviors, interceptors, filters, guards, decorators and aspects; and what they do: validation, transactions or units of work, logging, error handling, sign-in and permissions, caching, retries
+- trigger: code started from elsewhere, such as event and message subscribers, queue consumers, scheduled jobs, webhooks, database triggers, and framework callbacks found by name
+- config: settings files, environment variables, feature flags and values set at deploy time that switch behavior
+- convention: things found by name or folder, such as handlers or validators picked up by scanning an assembly, file-based routing, or table names taken from class names
+- outside: behavior the code relies on that lives outside this repository, such as an API gateway's policies, another service, or cloud settings
+
+${context}
+${deployment ? `\nHow it is built and deployed (from pipelines and hosting config):\n${deployment}\n` : ''}
+The files most likely to hold them (each line starts with its 1-based line number; "…|" marks code left out):
+
+${sourceBlocks(sources)}
+
+---
+
+Only list what the code above, or code you looked up, shows. Say exactly what each one does to the code it affects.
+
+Produce JSON with this schema:
+{
+  "connections": [{
+    "kind": "startup" | "around" | "trigger" | "config" | "convention" | "outside",
+    "name": string,              // a few words, e.g. "Validation pipeline behavior", "Auth middleware", "OrderPlaced subscriber"
+    "what": string,              // 1-2 sentences: what it does to the code it affects, e.g. "Runs each command's validator before its handler and returns the errors without calling the handler."
+    "affects": string,           // which code, e.g. "every MediatR request", "all API controllers", "pages under src/pages"
+    "paths": string[],           // folders or files of the code it affects when it is limited to some; [] when it applies everywhere
+    "evidence": ${CITATION_SCHEMA}  // where it is set up; omit for "outside"
+  }]                             // 4-20, the ones that matter most for understanding the code first
 }
 ${JSON_ONLY}`,
   };
@@ -374,7 +427,7 @@ export interface LessonContext {
 export function lessonPrompt(concept: Pick<Concept, 'name' | 'kind' | 'summary'>, depth: Depth, profile: LearnerProfile | undefined, ctx: LessonContext) {
   const context = ctx.general
     ? 'Real examples from the codebase the learner is reading are shown next to this lesson, found by searching it for the "patterns" you give. So keep your own examples small and general, in the language this concept belongs to.'
-    : `Context from the repository the learner is reading. Teach with it: refer to these files and lines.\n${ctx.repo || '(none)'}`;
+    : `Context from the repository the learner is reading. Teach with it: refer to these files and lines.\n${ctx.repo || '(none)'}\n\n${UNKNOWNS_RULE}`;
   const docs = ctx.general
     ? `"docsSite": string,           // the official documentation domain${ctx.docsSite ? ` (probably ${ctx.docsSite})` : ''}, e.g. "learn.microsoft.com", "knockoutjs.com"; "" if there is none
   "docs": [{ "title": string, "url": string }]  // 0-3 pages of the OFFICIAL documentation about exactly this, that you are sure exist (codelearn loads each one before showing it). [] when unsure`
@@ -396,7 +449,7 @@ Produce JSON with this schema:
   "check": { "question": string, "options": string[], "answer": number, "explanation": string },  // one multiple-choice question testing understanding, not recall of trivia; answer is the 0-based index
   "next": string[],              // 2-3 short follow-up questions this learner might ask after reading, under 70 characters each
   "patterns": string[],          // 2-5 short pieces of code that show this concept in use, exactly as they would appear in source files or templates (e.g. "data-bind=\\"", "ko.computed(", ".Where("), for finding real examples by text search
-  ${docs}
+  ${docs}${ctx.general ? '' : `,\n  ${UNKNOWNS_FIELD}`}
 }
 ${JSON_ONLY}`,
   };
@@ -427,13 +480,16 @@ File: ${file}
 ${code}
 \`\`\`
 ${extra ? `\n${extra}\n` : ''}${map ? `\nRepository overview: ${map.overview}\nKnown concepts (ids): ${conceptList}\n` : ''}
+${UNKNOWNS_RULE}
+
 Produce JSON with this schema:
 {
   "title": string,               // a few words
   "body": string,                // Markdown, 100-400 words. Refer to line numbers. No links.
   "conceptIds": string[],        // ids from the known concepts list that this code uses
   "citations": [${CITATION_SCHEMA}],
-  "next": string[]               // 2-3 short follow-up questions this learner might ask about this code, under 70 characters each
+  "next": string[],              // 2-3 short follow-up questions this learner might ask about this code, under 70 characters each
+  ${UNKNOWNS_FIELD}
 }
 ${JSON_ONLY}`,
   };
@@ -467,6 +523,7 @@ export function walkthroughPrompt(
 ) {
   const files = sources.map((s) => `### ${s.file}\n\`\`\`\n${s.code}\n\`\`\``).join('\n\n');
   const conceptList = map ? map.concepts.map((c) => `${c.id} (${c.name})`).join(', ') : '';
+  const hidden = connectionsText(map?.connections, sources.length === 1 ? sources[0].file : undefined, 2000);
   return {
     system: `${TEACHER}\n\n${learnerText(profile)}`,
     user: `Create a step-by-step walkthrough: ${goal}
@@ -475,7 +532,7 @@ Each step points at one line (or a few lines) of real code, in the order executi
 
 Source files (each line is prefixed with its 1-based line number):
 ${files}
-${map ? `\nKnown concepts (ids): ${conceptList}\n` : ''}
+${map ? `\nKnown concepts (ids): ${conceptList}\n` : ''}${hidden ? `\n${hidden}\n` : ''}
 Produce JSON with this schema:
 {
   "title": string,
@@ -522,7 +579,7 @@ export function askPrompt(question: string, ctx: AskContext, profile: LearnerPro
     : '';
   const look = ctx.lookups
     ? 'If the context does not show the code the answer depends on, look it up in the repository before answering, and cite what you read.'
-    : 'Answer from the context above; you cannot look anything else up. If the answer depends on code you cannot see, say so.';
+    : 'Answer from the context above; you cannot look anything else up.';
   return {
     system: `${TEACHER}\n\n${learnerText(profile)}`,
     user: `The learner is reading ${ctx.topic} in their editor and asks a follow-up question.
@@ -532,14 +589,15 @@ ${ctx.context || '(none)'}
 ${history}${ctx.concepts?.length ? `\nKnown concepts (ids): ${ctx.concepts.join(', ')}\n` : ''}
 Question: ${question}
 ${ctx.feedback ? `\nThe learner said the previous answer to this question was wrong: "${ctx.feedback}". Check the code carefully and correct it.\n` : ''}
-${look} Answer the question that was asked, directly, for this learner.
+${look} Answer the question that was asked, directly, for this learner. ${UNKNOWNS_RULE}
 
 Produce JSON with this schema:
 {
   "answer": string,              // Markdown, 40-250 words. Refer to files and line numbers. No links.
   "citations": [${CITATION_SCHEMA}],  // 0-5 places in the repository the answer relies on
   "next": string[],              // 0-3 short follow-up questions this learner might ask next, under 70 characters each
-  "lesson": string               // a concept id from the known list (or a plain name) worth a lesson of its own after this answer, or ""
+  "lesson": string,              // a concept id from the known list (or a plain name) worth a lesson of its own after this answer, or ""
+  ${UNKNOWNS_FIELD}
 }
 ${JSON_ONLY}`,
   };

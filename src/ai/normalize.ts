@@ -11,10 +11,12 @@ import type {
   Comparison,
   Concept,
   ConceptKind,
+  ConnectionKind,
   Convention,
   Flow,
   FlowStep,
   GlossaryTerm,
+  HiddenConnection,
   KeyFile,
   WalkthroughStep,
 } from '../store/types';
@@ -393,5 +395,43 @@ export function nextQuestions(v: unknown): string[] {
   return strs(v)
     .map((q) => q.replace(/\s+/g, ' '))
     .filter((q) => q.length >= 4 && q.length <= 140 && !seen.has(q.toLowerCase()) && seen.add(q.toLowerCase()))
+    .slice(0, 3);
+}
+
+const CONNECTION_KINDS: ConnectionKind[] = ['startup', 'around', 'trigger', 'config', 'convention', 'outside'];
+
+export function hiddenConnection(v: unknown): HiddenConnection | undefined {
+  const o = obj(v);
+  const name = str(o.name).trim();
+  const what = str(o.what).trim();
+  if (!name || !what) return undefined;
+  const k = str(o.kind).toLowerCase() as ConnectionKind;
+  const evidence = citation(o.evidence);
+  return {
+    kind: CONNECTION_KINDS.includes(k) ? k : 'around',
+    name: name.slice(0, 80),
+    what: what.slice(0, 400),
+    affects: str(o.affects).trim().slice(0, 160) || 'other code',
+    paths: strs(o.paths).map(normalizePath).filter(Boolean).slice(0, 6),
+    ...(evidence && k !== 'outside' ? { evidence } : {}),
+  };
+}
+
+/** The reply to a search for hidden connections. Throws if the reply isn't an object at all. */
+export function connectionList(v: unknown): HiddenConnection[] {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('The AI reply was not a list of hidden connections.');
+  const seen = new Set<string>();
+  return list(obj(v).connections, hiddenConnection, 24).filter((c) => {
+    const key = c.name.toLowerCase();
+    return !seen.has(key) && !!seen.add(key);
+  });
+}
+
+/** What an answer couldn't confirm from the code, as up to 3 short questions to look up. */
+export function unknowns(v: unknown): string[] {
+  const seen = new Set<string>();
+  return strs(v)
+    .map((q) => q.replace(/\s+/g, ' ').trim())
+    .filter((q) => q.length >= 8 && q.length <= 200 && !seen.has(q.toLowerCase()) && seen.add(q.toLowerCase()))
     .slice(0, 3);
 }

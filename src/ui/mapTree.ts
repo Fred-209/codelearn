@@ -3,7 +3,7 @@ import type { Store } from '../store/store';
 import type { ConceptKind, RepoMap } from '../store/types';
 
 type Node =
-  | { type: 'root'; id: 'stale' | 'overview' | 'architecture' | 'areas' | 'flows' | 'concepts' | 'glossary' | 'conventions' | 'models' }
+  | { type: 'root'; id: 'stale' | 'overview' | 'architecture' | 'connections' | 'areas' | 'flows' | 'concepts' | 'glossary' | 'conventions' | 'models' }
   | { type: 'kind'; kind: ConceptKind }
   | { type: 'item'; item: vscode.TreeItem };
 
@@ -61,6 +61,7 @@ export class MapTree implements vscode.TreeDataProvider<Node> {
   }
 
   private builtFrom: RepoMap['builtFrom'];
+  private connectionCount: number | undefined;
 
   /** " from main @ a1b2c3d", or "" when the map doesn't know. */
   private builtFromText(): string {
@@ -97,6 +98,15 @@ export class MapTree implements vscode.TreeDataProvider<Node> {
         item.tooltip = 'The parts of the system, where each runs and how they connect, with a diagram';
         return item;
       }
+      case 'connections': {
+        const n = this.connectionCount;
+        const item = new vscode.TreeItem('Hidden connections', vscode.TreeItemCollapsibleState.None);
+        item.iconPath = new vscode.ThemeIcon('plug');
+        item.description = n === undefined ? 'not looked for yet' : String(n);
+        item.tooltip = 'Startup wiring, middleware, events and settings that change what other code does without being called by it';
+        item.command = { command: 'codelearn.openMapItem', title: 'Open', arguments: ['connections', ''] };
+        return item;
+      }
       case 'models':
         return this.modelsItem();
       case 'areas':
@@ -115,6 +125,7 @@ export class MapTree implements vscode.TreeDataProvider<Node> {
   async getChildren(n?: Node): Promise<Node[]> {
     const map = await this.store.getMap();
     this.builtFrom = map?.builtFrom;
+    this.connectionCount = map?.connections?.length;
     if (!map) return [];
     if (!n) {
       this.models = await this.modelsInUse().catch(() => undefined);
@@ -122,6 +133,7 @@ export class MapTree implements vscode.TreeDataProvider<Node> {
         ...(this.changedFiles.size ? [{ type: 'root', id: 'stale' } as const] : []),
         { type: 'root', id: 'overview' },
         ...(map.architecture?.parts.length ? [{ type: 'root', id: 'architecture' } as const] : []),
+        { type: 'root', id: 'connections' },
         { type: 'root', id: 'flows' },
         { type: 'root', id: 'areas' },
         { type: 'root', id: 'concepts' },

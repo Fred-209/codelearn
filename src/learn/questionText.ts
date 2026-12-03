@@ -1,6 +1,7 @@
 // Pure helpers for follow-up questions in the codelearn tab: what goes with a question,
 // what to suggest next, and roughly what it costs. No vscode import, so it can be tested.
 
+import { connectionsText } from '../scan/connections';
 import type { AskTurn } from '../ai/prompts';
 import type { QuestionAnswer, RepoMap } from '../store/types';
 
@@ -89,6 +90,9 @@ export function mapItemContext(map: RepoMap, type: string, id: string): string {
       if (t) parts.push(`Business term: ${t.term}: ${t.meaning}${t.citations.map(cite).join('')}`);
       break;
     }
+    case 'connections':
+      parts.push(connectionsText(map.connections, undefined, 6000) || 'codelearn has not looked for hidden connections in this repository yet.');
+      break;
     default: {
       const c = map.conventions[Number(id)];
       if (c) parts.push(`Convention (${c.status}, from ${c.source}): ${c.rule}${c.note ? `\nWhat the code does: ${c.note}` : ''}${c.evidence.map(cite).join('')}`);

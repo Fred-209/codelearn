@@ -133,6 +133,27 @@ export interface Convention {
   evidence: Citation[];
 }
 
+/**
+ * What a hidden connection is: code or settings that change what other code does without that
+ * code calling them, so Go to Definition can't reach them.
+ */
+export type ConnectionKind = 'startup' | 'around' | 'trigger' | 'config' | 'convention' | 'outside';
+
+/** A hidden connection: dependency registration, middleware, a subscriber, a setting, and so on. */
+export interface HiddenConnection {
+  kind: ConnectionKind;
+  /** A few words, e.g. "Validation pipeline behavior". */
+  name: string;
+  /** What it does to other code, 1-2 sentences. */
+  what: string;
+  /** Which code it affects, e.g. "every MediatR request", "all API controllers". */
+  affects: string;
+  /** Folders or files of the code it affects, when it is limited to some; empty when it applies everywhere. */
+  paths: string[];
+  /** Where it is set up. None for things outside the repo. */
+  evidence?: Citation;
+}
+
 export interface RepoMap {
   version: number;
   repoName: string;
@@ -154,6 +175,12 @@ export interface RepoMap {
   architecture?: Architecture;
   /** Set on maps built before codelearn read templates, so their missing hashes don't count as changes (v3). */
   templatesUntracked?: boolean;
+  /**
+   * Code and settings that change what other code does from a distance, sent with explanations,
+   * lessons and questions. Missing on maps built before codelearn looked for them; [] when it
+   * looked and found none.
+   */
+  connections?: HiddenConnection[];
 }
 
 export type Depth = 'refresher' | 'standard' | 'scratch';
@@ -194,6 +221,8 @@ export interface Lesson {
   docs?: DocLink[];
   /** Questions a learner might ask next, offered under the ask box. */
   next?: string[];
+  /** What the lesson depends on but the code the AI saw doesn't show, as questions to look up. */
+  unknowns?: string[];
 }
 
 export interface DocLink {
@@ -213,6 +242,8 @@ export interface Explanation {
   model: string;
   /** Questions a learner might ask next, offered under the ask box. */
   next?: string[];
+  /** What the explanation depends on but the code the AI saw doesn't show, as questions to look up. */
+  unknowns?: string[];
 }
 
 /** How much model a follow-up question gets: the Fast, Standard or Deep slot. */
@@ -237,6 +268,8 @@ export interface QuestionAnswer {
   next?: string[];
   /** A concept worth a lesson of its own, named by the answer. */
   lesson?: string;
+  /** What the answer depends on but the code the AI saw doesn't show, as questions to look up. */
+  unknowns?: string[];
 }
 
 /** The questions asked on one page (a lesson, an explanation, a walkthrough step, a map page). */
