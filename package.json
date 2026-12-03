@@ -2,7 +2,7 @@
   "name": "codelearn",
   "displayName": "codelearn",
   "description": "Learn an unfamiliar codebase from inside VS Code: an architecture map, flows followed through the code, teaching hovers, lessons with real examples and walkthroughs, written by GitHub Copilot or Claude Code.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "fred-209",
   "license": "MIT",
   "private": true,
