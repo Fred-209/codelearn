@@ -34,12 +34,27 @@ export async function verifyOnDisk(root: vscode.Uri, cs: Citation[]): Promise<Ci
   return verifyAll(cs, lookup);
 }
 
-/** Opens a file at a 1-based line, beside or in the current editor group. */
-export async function openAt(root: vscode.Uri, file: string, line: number, column = vscode.ViewColumn.One): Promise<vscode.TextEditor | undefined> {
+/**
+ * Opens a file at a 1-based line, beside or in the current editor group. With `endLine`, the
+ * lines from `line` to `endLine` are selected and brought into view.
+ */
+export async function openAt(
+  root: vscode.Uri,
+  file: string,
+  line: number,
+  column = vscode.ViewColumn.One,
+  endLine?: number,
+): Promise<vscode.TextEditor | undefined> {
+  if (file.split(/[\\/]/).includes('..')) return undefined;
   try {
     const doc = await vscode.workspace.openTextDocument(uriFor(root, file));
-    const pos = new vscode.Position(Math.max(0, Math.min(line - 1, doc.lineCount - 1)), 0);
-    return await vscode.window.showTextDocument(doc, { viewColumn: column, selection: new vscode.Range(pos, pos), preview: true });
+    const clamp = (n: number) => Math.max(0, Math.min(n - 1, doc.lineCount - 1));
+    const pos = new vscode.Position(clamp(line), 0);
+    const end = endLine && endLine > line ? clamp(endLine) : undefined;
+    const selection = end !== undefined ? new vscode.Range(pos, new vscode.Position(end, doc.lineAt(end).text.length)) : new vscode.Range(pos, pos);
+    const editor = await vscode.window.showTextDocument(doc, { viewColumn: column, selection, preview: true });
+    editor.revealRange(selection, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+    return editor;
   } catch {
     vscode.window.showWarningMessage(`codelearn: couldn't open ${file}. It may have been moved or deleted.`);
     return undefined;
@@ -124,4 +139,31 @@ export function numberedRange(doc: vscode.TextDocument, startLine: number, endLi
     out.push(`${i + 1}| ${doc.lineAt(i).text}`);
   }
   return out.join('\n');
+}
+
+/**
+ * Opens a reference from a lesson: a file at a line or range, a folder in the Explorer, or, for a
+ * name defined in several places, the place the learner picks.
+ */
+export async function openRef(
+  root: vscode.Uri,
+  ref: { file: string; line?: number; endLine?: number; folder?: boolean; more?: { file: string; line: number }[] },
+  column = vscode.ViewColumn.One,
+): Promise<void> {
+  if (ref.file.split('/').includes('..')) return;
+  if (ref.folder) {
+    await vscode.commands.executeCommand('revealInExplorer', uriFor(root, ref.file));
+    return;
+  }
+  let pick: { file: string; line: number; endLine?: number } = { file: ref.file, line: ref.line ?? 1, endLine: ref.endLine };
+  if (ref.more?.length) {
+    const all = [pick, ...ref.more];
+    const chosen = await vscode.window.showQuickPick(
+      all.map((p) => ({ label: `${p.file.split('/').pop()}:${p.line}`, description: p.file, p })),
+      { title: 'Defined in more than one place: which one?' },
+    );
+    if (!chosen) return;
+    pick = chosen.p;
+  }
+  await openAt(root, pick.file, pick.line, column, pick.endLine);
 }

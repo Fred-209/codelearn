@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import type { Services } from '../services';
 import type { Concept, GlossaryTerm, RepoMap } from '../store/types';
-import { commandLink } from '../ui/links';
+import { commandLink, linkRefs } from '../ui/links';
+import { relPath } from './files';
 import { trustLevel } from './anchor';
 import { Explainer } from './explain';
 import { worthExplaining } from './hoverFilter';
@@ -17,6 +18,7 @@ const COMMANDS = [
   'codelearn.whatsHappening',
   'codelearn.openMapItem',
   'codelearn.explainRange',
+  'codelearn.openRef',
 ];
 
 /**
@@ -70,14 +72,14 @@ export class TeachingHover implements vscode.HoverProvider {
     const args = [word, doc.uri.toString(), pos.line + 1];
     const cached = await this.explainer.getQuickCached(word, doc.uri);
     if (cached) {
-      md.appendMarkdown(`**${escapeMd(cached.title)}** · _codelearn_\n\n${cached.body}\n\n`);
+      md.appendMarkdown(`**${escapeMd(cached.title)}** · _codelearn_\n\n${this.link(cached.body, doc)}\n\n`);
       md.appendMarkdown(commandLink('Explain this code', 'codelearn.whatsHappening'));
       return new vscode.Hover(md, range);
     }
     if (cfg.get<boolean>('hover.autoGenerate', false)) {
       try {
         const e = await this.explainer.quick(word, doc.uri, pos.line + 1, token);
-        md.appendMarkdown(`**${escapeMd(e.title)}** · _codelearn_\n\n${e.body}`);
+        md.appendMarkdown(`**${escapeMd(e.title)}** · _codelearn_\n\n${this.link(e.body, doc)}`);
         return new vscode.Hover(md, range);
       } catch {
         // fall through to the link
@@ -106,7 +108,7 @@ export class TeachingHover implements vscode.HoverProvider {
     }
 
     const cached = await this.explainer.cached('line', target);
-    if (cached) md.appendMarkdown(`**${escapeMd(cached.title)}**\n\n${clip(cached.body, 700)}\n\n`);
+    if (cached) md.appendMarkdown(`**${escapeMd(cached.title)}**\n\n${this.link(clip(cached.body, 700), doc)}\n\n`);
 
     const where = [doc.uri.toString(), sel.start.line, sel.start.character, sel.end.line, sel.end.character];
     md.appendMarkdown(
@@ -120,6 +122,12 @@ export class TeachingHover implements vscode.HoverProvider {
         commandLink('$(debug-step-over) Step through', 'codelearn.stepThrough', [doc.uri.toString(), target.startLine + 1, target.endLine + 1], 'Walk through the selected code step by step'),
       ].join(' &nbsp;·&nbsp; '),
     );
+  }
+
+  /** References in an explanation, linked. Only when the repo's files are already in memory: a hover never waits to read them. */
+  private link(body: string, doc: vscode.TextDocument): string {
+    const snap = this.s.files.peek();
+    return snap ? linkRefs(body, this.s.files.refs(snap), relPath(doc.uri)) : body;
   }
 
   private lookup(map: RepoMap, word: string): Concept[] {

@@ -21,6 +21,7 @@ import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
 import MarkdownIt from 'markdown-it';
 import { trustLevel } from '../learn/anchor';
+import { codeSpanRef, CodeRefIndex, describeTarget, findTextRefs, RefTarget } from '../learn/codeRefs';
 import type { Example, ExampleSearch } from '../learn/examples';
 import { covers, Place } from '../learn/places';
 import type { Zoom } from '../ai/prompts';
@@ -56,6 +57,82 @@ function highlight(code: string, lang: string): string {
 }
 
 const md = new MarkdownIt({ html: false, linkify: false, breaks: false, highlight });
+
+/**
+ * The repo's files while a page renders, so file, line and symbol references in the text become
+ * links. Rendering is synchronous, so renderView sets it for the length of one call.
+ */
+export interface RefScope {
+  index: CodeRefIndex;
+  /** The file the page or step is about: bare "line 42" means a line of it. */
+  file?: string;
+}
+let scope: RefScope | undefined;
+
+function withFile<T>(file: string | undefined, fn: () => T): T {
+  const saved = scope;
+  if (saved) scope = { ...saved, file };
+  try {
+    return fn();
+  } finally {
+    scope = saved;
+  }
+}
+
+/** An element that opens a reference when used. Attributes only: the caller supplies escaped content. */
+export function refAttrs(t: RefTarget): string {
+  const attrs = t.folder
+    ? `data-action="reveal" data-file="${esc(t.file)}"`
+    : `data-action="open" data-file="${esc(t.file)}" data-line="${t.line ?? 1}"${t.endLine ? ` data-end="${t.endLine}"` : ''}${
+        t.more?.length ? ` data-more="${esc(t.more.map((m) => `${m.file}:${m.line}`).join('\n'))}"` : ''
+      }`;
+  return `${attrs} title="${esc(describeTarget(t))}"`;
+}
+
+function refLink(inner: string, t: RefTarget): string {
+  return `<a class="ref" href="#" ${refAttrs(t)}>${inner}</a>`;
+}
+
+/** Escaped text with its file and line references linked, when a page has the repo's files. */
+export function linked(text: string): string {
+  if (!scope) return esc(text);
+  let out = '';
+  let at = 0;
+  for (const r of findTextRefs(text, scope.index, scope.file)) {
+    out += esc(text.slice(at, r.start)) + refLink(esc(text.slice(r.start, r.end)), r.target);
+    at = r.end;
+  }
+  return out + esc(text.slice(at));
+}
+
+/** A short model-written text, such as a pitfall or summary: inline Markdown, with references linked. */
+export function inline(text: string): string {
+  return md.renderInline(text);
+}
+
+function insideLink(tokens: { type: string }[], idx: number): boolean {
+  for (let i = idx - 1; i >= 0; i--) {
+    if (tokens[i].type === 'link_close') return false;
+    if (tokens[i].type === 'link_open') return true;
+  }
+  return false;
+}
+
+md.renderer.rules.text = (tokens, idx) => (insideLink(tokens, idx) ? esc(tokens[idx].content) : linked(tokens[idx].content));
+md.renderer.rules.code_inline = (tokens, idx) => {
+  const code = tokens[idx].content;
+  const html = `<code>${esc(code)}</code>`;
+  if (!scope || insideLink(tokens, idx)) return html;
+  const t = codeSpanRef(code, scope.index, scope.file);
+  return t ? refLink(html, t) : html;
+};
+
+/** A folder or file path from the map, linked when it is in the repo. */
+function pathCode(p: string): string {
+  const html = `<code>${esc(p)}</code>`;
+  const t = scope && codeSpanRef(p, scope.index);
+  return t ? refLink(html, t) : html;
+}
 
 const EXT_LANG: Record<string, string> = {
   ts: 'typescript', tsx: 'typescript', mts: 'typescript', cts: 'typescript',
@@ -141,7 +218,23 @@ export type View =
 
 export type MapItemType = 'overview' | 'architecture' | 'part' | 'area' | 'flow' | 'term' | 'convention';
 
-export function renderView(v: View): string {
+/** `refs`: the repo's files, so references in the text become links. */
+export function renderView(v: View, refs?: RefScope): string {
+  return withRefs(refs, () => renderViewIn(v));
+}
+
+/** Renders part of a page, such as a section patched in later, with references linked. */
+export function withRefs<T>(refs: RefScope | undefined, fn: () => T): T {
+  const saved = scope;
+  scope = refs;
+  try {
+    return fn();
+  } finally {
+    scope = saved;
+  }
+}
+
+function renderViewIn(v: View): string {
   switch (v.kind) {
     case 'loading':
       return `<header><h1>${esc(v.title)}</h1></header><p class="muted"><span class="spinner"></span>${esc(v.message)}</p>`;
@@ -150,7 +243,7 @@ export function renderView(v: View): string {
     case 'lesson':
       return renderLesson(v);
     case 'explain':
-      return renderExplain(v);
+      return withFile(v.file, () => renderExplain(v));
     case 'walkthrough':
       return renderWalkthrough(v.walkthrough, v.index, v.names);
     case 'mapItem':
@@ -195,11 +288,11 @@ function renderLesson(v: Extract<View, { kind: 'lesson' }>): string {
     parts.push(`<section class="body">${markdown(l.body)}</section>`);
     if (l.comparisons.length) {
       parts.push(`<section class="box tint-purple"><h2>Compared with what you know</h2><table>${l.comparisons
-        .map((k) => `<tr><td><strong>${esc(k.here)}</strong></td><td>≈ ${esc(k.known)}</td><td class="muted">${esc(k.note)}</td></tr>`)
+        .map((k) => `<tr><td><strong>${esc(k.here)}</strong></td><td>≈ ${esc(k.known)}</td><td class="muted">${inline(k.note)}</td></tr>`)
         .join('')}</table></section>`);
     }
     if (l.pitfalls.length) {
-      parts.push(`<section class="box tint-orange"><h2>Watch out for</h2><ul>${l.pitfalls.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></section>`);
+      parts.push(`<section class="box tint-orange"><h2>Watch out for</h2><ul>${l.pitfalls.map((p) => `<li>${inline(p)}</li>`).join('')}</ul></section>`);
     }
   }
 
@@ -242,7 +335,7 @@ function renderLesson(v: Extract<View, { kind: 'lesson' }>): string {
 export function renderCodebase(v: Extract<View, { kind: 'lesson' }>): string {
   const c = v.concept;
   const inner: string[] = [];
-  if (c.usage) inner.push(`<p>${esc(c.usage)}</p>`);
+  if (c.usage) inner.push(`<p>${inline(c.usage)}</p>`);
   // Without citations, real examples found below back the usage up; only say "guess" when there are none.
   const found = !!v.examples?.examples.length;
   if (c.citations.length || (c.usage && !found && !v.searching)) inner.push(renderCitations(c.citations));
@@ -373,7 +466,7 @@ export function renderWalkthrough(w: Walkthrough, index: number, names: Record<s
         : '';
       const body =
         i === index
-          ? `<div class="step-body">${markdown(s.body)}${concepts}${s.verified ? '' : '<p class="trust guess">This step\'s location is the AI\'s guess.</p>'}</div>`
+          ? `<div class="step-body">${withFile(s.file, () => markdown(s.body))}${concepts}${s.verified ? '' : '<p class="trust guess">This step\'s location is the AI\'s guess.</p>'}</div>`
           : '';
       return `<li class="step ${state}"><button class="step-head" data-action="walk-goto" data-index="${i}" ${i === index ? 'aria-current="step"' : ''}>
         <span class="num">${i < index ? '✓' : i + 1}</span>
@@ -410,7 +503,7 @@ function renderMapItem(v: Extract<View, { kind: 'mapItem' }>): string {
     case 'term': {
       const t = m.glossary.find((x) => x.term === v.id);
       if (!t) return notFound();
-      return `<header><div class="eyebrow">Business term</div><h1>${esc(t.term)}</h1></header><section class="body"><p>${esc(t.meaning)}</p></section>
+      return `<header><div class="eyebrow">Business term</div><h1>${esc(t.term)}</h1></header><section class="body"><p>${inline(t.meaning)}</p></section>
       <section class="box tint-green"><h2>In the code</h2>${renderCitations(t.citations)}</section>`;
     }
     case 'convention':
@@ -484,7 +577,7 @@ function renderLinks(links: ArchitectureLink[], parts: ArchitecturePart[]): stri
         : `<span class="tag inferred" title="No code was found that shows this connection: it is the AI's inference.">inferred</span>${
             e ? ` <button class="link" data-action="open" data-file="${esc(e.file)}" data-line="${e.line}" title="Where the AI pointed; the code it quoted wasn't found there">? ${esc(e.file)}:${e.line}</button>` : ''
           }`;
-      return `<li>${part(l.from)} → ${part(l.to)}: ${esc(l.how)} ${proof}</li>`;
+      return `<li>${part(l.from)} → ${part(l.to)}: ${inline(l.how)} ${proof}</li>`;
     })
     .join('')}</ul>`;
 }
@@ -500,9 +593,9 @@ function renderPart(m: RepoMap, id: string): string {
   return `<header><div class="eyebrow">${p.external ? 'Outside service' : 'Part of the system'}</div><h1>${esc(p.name)}</h1>${
     p.runs ? `<p class="muted">Runs: ${esc(p.runs)}</p>` : p.external ? '<p class="muted">Not in this repo: the code talks to it.</p>' : ''
   }</header>
-    <section class="body"><p>${esc(p.summary)}</p></section>
+    <section class="body"><p>${inline(p.summary)}</p></section>
     <div class="toolbar"><button data-action="map" data-type="architecture" data-id="">See the whole architecture</button></div>
-    ${p.paths.length ? `<section class="box tint-blue"><h2>Where it lives</h2><ul>${p.paths.map((x) => `<li><code>${esc(x)}</code></li>`).join('')}</ul></section>` : ''}
+    ${p.paths.length ? `<section class="box tint-blue"><h2>Where it lives</h2><ul>${p.paths.map((x) => `<li>${pathCode(x)}</li>`).join('')}</ul></section>` : ''}
     ${p.entry ? `<section class="box tint-green"><h2>Starts at</h2>${renderCitations([p.entry])}</section>` : ''}
     ${links.length ? `<section class="box tint-purple"><h2>Connections</h2>${renderLinks(links, a.parts)}</section>` : ''}
     ${flows.length ? `<section class="box tint-purple"><h2>Flows that run here</h2><ul>${flows.map(flowItem).join('')}</ul></section>` : ''}
@@ -514,7 +607,7 @@ function renderArea(m: RepoMap, id: string): string {
   if (!a) return notFound();
   const inArea = (file: string) => a.paths.some((p) => covers(p, file));
   const flows = m.flows.filter((f) => f.files.some(inArea) || f.steps?.some((s) => inArea(s.file)));
-  return `<header><div class="eyebrow">Area</div><h1>${esc(a.name)}</h1></header><section class="body"><p>${esc(a.summary)}</p></section>
+  return `<header><div class="eyebrow">Area</div><h1>${esc(a.name)}</h1></header><section class="body"><p>${inline(a.summary)}</p></section>
     <div class="toolbar"><button class="${a.details ? '' : 'primary'}" data-action="explore" data-id="${esc(a.id)}" title="One AI request that reads this area's main files">${
       a.details ? 'Explore again' : 'Explore deeper'
     }</button></div>
@@ -522,11 +615,11 @@ function renderArea(m: RepoMap, id: string): string {
     ${
       a.keyFiles?.length
         ? `<section class="box tint-green"><h2>Key files</h2><ul class="cites">${a.keyFiles
-            .map((k) => `<li><button class="link" data-action="open" data-file="${esc(k.file)}" data-line="1">${esc(k.file)}</button>: ${esc(k.role)}</li>`)
+            .map((k) => `<li><button class="link" data-action="open" data-file="${esc(k.file)}" data-line="1">${esc(k.file)}</button>: ${inline(k.role)}</li>`)
             .join('')}</ul></section>`
         : ''
     }
-    <section class="box tint-blue"><h2>Where it lives</h2><ul>${a.paths.map((p) => `<li><code>${esc(p)}</code></li>`).join('')}</ul></section>
+    <section class="box tint-blue"><h2>Where it lives</h2><ul>${a.paths.map((p) => `<li>${pathCode(p)}</li>`).join('')}</ul></section>
     ${flows.length ? `<section class="box tint-purple"><h2>Flows through it</h2><ul>${flows.map(flowItem).join('')}</ul></section>` : ''}`;
 }
 
@@ -539,7 +632,7 @@ function renderFlow(m: RepoMap, id: string): string {
     ? `<section class="box tint-purple"><h2>Step by step</h2><ol class="flow-steps">${f.steps
         .map(
           (s) =>
-            `<li><div><strong>${esc(s.title)}</strong> <button class="link" data-action="open" data-file="${esc(s.file)}" data-line="${s.line}">${s.verified ? '✓' : '?'} ${esc(s.file)}:${s.line}</button></div>${markdown(s.body)}${
+            `<li><div><strong>${esc(s.title)}</strong> <button class="link" data-action="open" data-file="${esc(s.file)}" data-line="${s.line}">${s.verified ? '✓' : '?'} ${esc(s.file)}:${s.line}</button></div>${withFile(s.file, () => markdown(s.body))}${
               s.concepts?.length
                 ? `<div class="chips">${s.concepts.map((c) => `<button class="chip" data-action="lesson" data-ref="${esc(c)}">${esc(names[c] ?? c)}</button>`).join('')}</div>`
                 : ''
@@ -550,7 +643,7 @@ function renderFlow(m: RepoMap, id: string): string {
   return `<header><div class="eyebrow">${f.question ? 'Your question' : 'Flow'}</div><h1>${esc(f.name)}</h1>${
     f.question ? `<p class="muted">You asked: “${esc(f.question)}”</p>` : ''
   }${part ? `<div class="places"><span class="muted">Runs in</span><button class="chip" data-action="map" data-type="part" data-id="${esc(part.id)}">${esc(part.name)}</button></div>` : ''}</header>
-    <section class="body"><p>${esc(f.summary)}</p></section>
+    <section class="body"><p>${inline(f.summary)}</p></section>
     <div class="toolbar"><button class="primary" data-action="walk-flow" data-id="${esc(f.id)}"${
       f.steps?.length ? ' title="Follows the steps below in the editor: no AI request"' : ''
     }>Walk me through this flow</button></div>
@@ -569,7 +662,7 @@ function renderConvention(m: RepoMap, id: string): string {
     unchecked: "Not checked: the code codelearn read didn't show it either way.",
   }[c.status];
   return `<header><div class="eyebrow">Convention · from ${esc(c.source)}</div><h1>${esc(c.rule)}</h1></header>
-    <div class="callout ${c.status === 'contradicted' ? 'warn' : c.status === 'confirmed' ? 'ok' : ''}">${statusText}${c.note ? ` ${esc(c.note)}` : ''}</div>
+    <div class="callout ${c.status === 'contradicted' ? 'warn' : c.status === 'confirmed' ? 'ok' : ''}">${statusText}${c.note ? ` ${inline(c.note)}` : ''}</div>
     <section class="box tint-green"><h2>Evidence</h2>${renderCitations(c.evidence)}</section>`;
 }
 
@@ -631,6 +724,10 @@ button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-off
 button.link { background: none; border: none; padding: 0; color: var(--vscode-textLink-foreground); text-align: left; }
 button.link:hover { text-decoration: underline; background: none; }
 a { color: var(--vscode-textLink-foreground); }
+a.ref { text-decoration: none; cursor: pointer; }
+a.ref:hover { text-decoration: underline; }
+a.ref code { color: var(--vscode-textLink-foreground); border-bottom: 1px dotted color-mix(in srgb, var(--vscode-textLink-foreground) 60%, transparent); }
+a.ref:hover code { border-bottom-style: solid; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin: 14px 0 6px; }
 .seg { display: flex; }
 .seg button { border-radius: 0; }
@@ -735,6 +832,7 @@ document.addEventListener('mouseup', (ev) => { if (ev.button === 3) { ev.prevent
 document.addEventListener('click', (ev) => {
   const el = ev.target.closest('[data-action]');
   if (!el) return;
+  if (el.tagName === 'A') ev.preventDefault();
   const action = el.dataset.action;
   if (action === 'answer') {
     const box = el.closest('.check');
