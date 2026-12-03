@@ -106,7 +106,8 @@ export class WalkthroughController implements vscode.Disposable {
     if (st.view === 'inline') {
       const map = await this.s.store.getMap();
       const names = new Map((map?.concepts ?? []).map((c) => [c.id, c.name]));
-      this.inline.show(editor.document.uri, range, st, names);
+      const snap = this.s.files.peek();
+      this.inline.show(editor.document.uri, range, st, names, snap && this.s.files.refs(snap));
       this.panel().closeWalkthrough();
     } else {
       this.inline.clear();

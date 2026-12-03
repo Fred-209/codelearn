@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import type { WalkState } from './controller';
-import { commandLink } from '../ui/links';
+import type { CodeRefIndex } from '../learn/codeRefs';
+import { commandLink, linkRefs } from '../ui/links';
 
 /**
  * Shows the current walkthrough step as a card right under the code, using the
@@ -10,7 +11,7 @@ export class InlineCards implements vscode.Disposable {
   private readonly controller = vscode.comments.createCommentController('codelearn', 'codelearn');
   private thread: vscode.CommentThread | undefined;
 
-  show(uri: vscode.Uri, range: vscode.Range, st: WalkState, names: Map<string, string>): void {
+  show(uri: vscode.Uri, range: vscode.Range, st: WalkState, names: Map<string, string>, refs?: CodeRefIndex): void {
     this.clear();
     const step = st.walkthrough.steps[st.index];
     const total = st.walkthrough.steps.length;
@@ -24,9 +25,10 @@ export class InlineCards implements vscode.Disposable {
         'codelearn.walkthrough.end',
         'codelearn.walkthrough.openInPanel',
         'codelearn.openLesson',
+        'codelearn.openRef',
       ],
     };
-    md.appendMarkdown(`**${escape(step.title)}**\n\n${step.body}\n\n`);
+    md.appendMarkdown(`**${escape(step.title)}**\n\n${linkRefs(step.body, refs, step.file)}\n\n`);
     if (step.concepts.length) {
       md.appendMarkdown(
         `Concepts: ${step.concepts.map((c) => commandLink(names.get(c) ?? c, 'codelearn.openLesson', [c], `Open a lesson on ${names.get(c) ?? c}`)).join(' · ')}\n\n`,

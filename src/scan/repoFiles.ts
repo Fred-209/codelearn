@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { Lookups, RepoLookup } from '../ai/lookups';
+import { CodeRefIndex } from '../learn/codeRefs';
 import { hash } from '../store/store';
 import { collectFiles } from './collect';
 import type { RepoFile } from './digest';
@@ -14,6 +15,12 @@ export interface Snapshot {
 
 const MAX_AGE_MS = 3 * 60_000;
 
+interface Derived {
+  index?: RepoIndex;
+  lookup?: RepoLookup;
+  refs?: CodeRefIndex;
+}
+
 /**
  * The repo's readable files, kept in memory and shared: the map build, the changed-files check,
  * examples in lessons and AI lookups all use the same copy. Saved edits update it in place;
@@ -22,7 +29,7 @@ const MAX_AGE_MS = 3 * 60_000;
 export class RepoFiles implements vscode.Disposable {
   private snap: Snapshot | undefined;
   private loading: Promise<Snapshot> | undefined;
-  private readonly derived = new WeakMap<Snapshot, { index?: RepoIndex; lookup?: RepoLookup }>();
+  private readonly derived = new WeakMap<Snapshot, Derived>();
   private readonly subs: vscode.Disposable[];
 
   constructor(private readonly folder: vscode.WorkspaceFolder | undefined) {
@@ -56,6 +63,22 @@ export class RepoFiles implements vscode.Disposable {
     return (d.index ??= indexRepo(snap.files));
   }
 
+  /** The copy already in memory, however old, without reading anything. */
+  peek(): Snapshot | undefined {
+    return this.snap;
+  }
+
+  /** Files and definitions for linking references in lessons. */
+  refs(snap: Snapshot): CodeRefIndex {
+    const d = this.derivedOf(snap);
+    return (d.refs ??= new CodeRefIndex(snap.files));
+  }
+
+  /** References for the copy in memory; reads the files first when there is none yet. */
+  async refsNow(): Promise<CodeRefIndex> {
+    return this.refs(this.snap ?? (await this.get()));
+  }
+
   lookup(snap: Snapshot): RepoLookup {
     const d = this.derivedOf(snap);
     return (d.lookup ??= new RepoLookup(snap.files));
@@ -72,7 +95,7 @@ export class RepoFiles implements vscode.Disposable {
     };
   }
 
-  private derivedOf(snap: Snapshot): { index?: RepoIndex; lookup?: RepoLookup } {
+  private derivedOf(snap: Snapshot): Derived {
     let d = this.derived.get(snap);
     if (!d) this.derived.set(snap, (d = {}));
     return d;

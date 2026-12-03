@@ -133,6 +133,11 @@
         "category": "codelearn"
       },
       {
+        "command": "codelearn.openRef",
+        "title": "Open code reference",
+        "category": "codelearn"
+      },
+      {
         "command": "codelearn.walkthrough.next",
         "title": "Next step",
         "category": "codelearn"
@@ -254,6 +259,10 @@
         },
         {
           "command": "codelearn.explainRange",
+          "when": "false"
+        },
+        {
+          "command": "codelearn.openRef",
           "when": "false"
         },
         {

@@ -3,7 +3,8 @@ import { EFFORTS, effortFor, pickModel, RECOMMENDED_EFFORT, SLOT_LABELS, SLOTS }
 import { NO_PROVIDER_HELP, PROVIDER_NAMES } from './ai/providerChoice';
 import { ProviderRouter } from './ai/router';
 import { Explainer, ExplainTarget } from './learn/explain';
-import { relPath } from './learn/files';
+import type { RefTarget } from './learn/codeRefs';
+import { openRef, relPath } from './learn/files';
 import { TeachingHover } from './learn/hover';
 import { Lessons } from './learn/lessons';
 import { offerInterviewOnce, runInterview } from './profile/interview';
@@ -177,6 +178,9 @@ export function activate(context: vscode.ExtensionContext): CodelearnTestApi {
     }),
 
     cmd('codelearn.openLesson', (ref: string) => panel.openLesson(ref)),
+    cmd('codelearn.openRef', async (ref: RefTarget) => {
+      if (store.root && ref && typeof ref.file === 'string') await openRef(store.root, ref);
+    }),
     cmd('codelearn.openMapItem', (type: MapItemType, id: string) => panel.openMapItem(type, id)),
     cmd('codelearn.setConceptStatus', async (name: string, s: ConceptStatus) => {
       await store.setStatus(name, s);

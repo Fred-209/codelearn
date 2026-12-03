@@ -4,7 +4,8 @@ import type { Zoom } from '../ai/prompts';
 import { askPrompt } from '../ai/prompts';
 import type { ExampleSearch } from '../learn/examples';
 import { Explainer, ExplainTarget } from '../learn/explain';
-import { openAt, relPath } from '../learn/files';
+import type { CodeRefIndex } from '../learn/codeRefs';
+import { openRef, relPath } from '../learn/files';
 import { Lessons } from '../learn/lessons';
 import { placesFor } from '../learn/places';
 import { reportError, Services } from '../services';
@@ -271,8 +272,31 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
     const nonce = randomBytes(16).toString('base64');
     this.pageId = nonce;
     const previous = view.kind === 'walkthrough' ? undefined : this.history.at(-1);
-    panel.webview.html = page(`${previous ? renderBackBar(previous.title) : ''}${renderView(view)}`, nonce, panel.webview.cspSource);
+    const refs = this.refIndex();
+    panel.webview.html = page(`${previous ? renderBackBar(previous.title) : ''}${renderView(view, refs && { index: refs })}`, nonce, panel.webview.cspSource);
   }
+
+  /**
+   * The repo's files for linking references. The first page of a session may come before they
+   * are read: it is drawn again with links once they are.
+   */
+  private refIndex(): CodeRefIndex | undefined {
+    const snap = this.s.files.peek();
+    if (snap) return this.s.files.refs(snap);
+    if (!this.loadingRefs) {
+      this.loadingRefs = this.s.files
+        .refsNow()
+        .then(() => {
+          if (this.panel && this.view) {
+            if (this.panel.visible) this.render(this.panel, this.view);
+            else this.stale = true;
+          }
+        })
+        .catch((e) => this.s.log.warn(`Reading the repo's files for links failed: ${e instanceof Error ? e.message : e}`));
+    }
+    return undefined;
+  }
+  private loadingRefs: Promise<void> | undefined;
 
   private ensurePanel(): vscode.WebviewPanel {
     if (this.panel) {
@@ -351,9 +375,17 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
           this.show({ ...v, status: this.s.store.getStatus(v.concept.name) });
         }
         return;
-      case 'open': {
+      case 'open':
+      case 'reveal': {
         const root = this.s.store.root;
-        if (root) await openAt(root, m.file, Number(m.line) || 1, vscode.ViewColumn.One);
+        const more = (m.more ?? '')
+          .split('\n')
+          .map((x) => /^(.+):(\d+)$/.exec(x))
+          .filter((x): x is RegExpExecArray => !!x)
+          .map((x) => ({ file: x[1], line: Number(x[2]) }));
+        if (root) {
+          await openRef(root, { file: m.file, line: Number(m.line) || 1, endLine: Number(m.end) || undefined, folder: m.action === 'reveal', more }, vscode.ViewColumn.One);
+        }
         return;
       }
       case 'zoom':
