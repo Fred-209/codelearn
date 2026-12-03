@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { completeJson } from '../ai/provider';
-import { checkQuestion, comparison, list, obj, patterns, slug, str, strs } from '../ai/normalize';
+import { checkQuestion, comparison, list, nextQuestions, obj, patterns, slug, str, strs } from '../ai/normalize';
 import { lessonPrompt } from '../ai/prompts';
 import type { Services } from '../services';
 import { hash } from '../store/store';
@@ -94,6 +94,7 @@ export class Lessons {
           pitfalls: strs(o.pitfalls).slice(0, 4),
           check: checkQuestion(o.check),
           patterns: patterns(o.patterns),
+          next: nextQuestions(o.next),
           docsSite: str(o.docsSite),
           docs: Array.isArray(o.docs) ? (o.docs as { title?: unknown; url?: unknown }[]) : [],
         };
@@ -117,6 +118,7 @@ export class Lessons {
       sourceHash: hash(repo),
       ...(value.patterns.length ? { patterns: value.patterns } : {}),
       ...(docs.length ? { docs } : {}),
+      ...(value.next.length ? { next: value.next } : {}),
     };
     await this.s.store.saveLesson(lesson, general);
     return lesson;

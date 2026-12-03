@@ -26,6 +26,7 @@ import type { Example, ExampleSearch } from '../learn/examples';
 import { covers, Place } from '../learn/places';
 import type { Zoom } from '../ai/prompts';
 import type {
+  AskDepth,
   ArchitectureLink,
   ArchitecturePart,
   Citation,
@@ -36,6 +37,7 @@ import type {
   Explanation,
   Flow,
   Lesson,
+  QuestionAnswer,
   RepoMap,
   Walkthrough,
 } from '../store/types';
@@ -192,8 +194,8 @@ export type View =
       status: ConceptStatus;
       lesson?: Lesson;
       generating?: string;
-      answers: { question: string; answer?: string }[];
       names: Record<string, string>;
+      ask?: AskState;
       /** Real uses in this repo, found by searching the code. */
       examples?: ExampleSearch;
       /** True while that search runs. */
@@ -211,16 +213,37 @@ export type View =
       names: Record<string, string>;
       /** Where the file sits in the map: its part of the system, area and flows. */
       places?: Place[];
+      ask?: AskState;
     }
-  | { kind: 'walkthrough'; walkthrough: Walkthrough; index: number; names: Record<string, string> }
-  | { kind: 'mapItem'; map: RepoMap; type: MapItemType; id: string }
+  | { kind: 'walkthrough'; walkthrough: Walkthrough; index: number; names: Record<string, string>; ask?: AskState }
+  | { kind: 'mapItem'; map: RepoMap; type: MapItemType; id: string; ask?: AskState }
   | { kind: 'usage'; report: string };
+
+/** The follow-up questions on a page and the box to ask more. */
+export interface AskState {
+  /** What a question is about, e.g. "lines 46-55 of src/users.ts". */
+  topic: string;
+  items: (QuestionAnswer & { changed?: boolean })[];
+  /** The question being answered, or one that failed. */
+  pending?: { question: string; looking: boolean; error?: string };
+  suggestions: string[];
+  depth: AskDepth;
+  look: boolean;
+  /** False when codelearn.ai.lookups is off. */
+  lookAllowed: boolean;
+  /** Rough cost with and without "Look in the code". */
+  estimate: { look: string; plain: string };
+  names: Record<string, string>;
+}
 
 export type MapItemType = 'overview' | 'architecture' | 'part' | 'area' | 'flow' | 'term' | 'convention';
 
 /** `refs`: the repo's files, so references in the text become links. */
 export function renderView(v: View, refs?: RefScope): string {
-  return withRefs(refs, () => renderViewIn(v));
+  return withRefs(refs, () => {
+    const main = renderViewIn(v);
+    return 'ask' in v && v.ask ? `${main}\n${renderQuestions(v.ask)}\n${renderAskBox(v.ask)}` : main;
+  });
 }
 
 /** Renders part of a page, such as a section patched in later, with references linked. */
@@ -312,15 +335,8 @@ function renderLesson(v: Extract<View, { kind: 'lesson' }>): string {
 
   if (v.lesson?.check && !v.generating) parts.push(renderCheck(v.lesson.check));
 
-  if (v.answers.length) {
-    parts.push(`<section class="accent-blue"><h2>Your questions</h2>${v.answers
-      .map((a) => `<div class="qa"><p class="q">${esc(a.question)}</p>${a.answer ? markdown(a.answer) : '<p class="muted"><span class="spinner"></span>Thinking…</p>'}</div>`)
-      .join('')}</section>`);
-  }
-
   if (v.lesson && !v.generating) {
     parts.push(`<footer>
-      <button data-action="ask">Ask a question</button>
       <button data-action="wrong">This is wrong</button>
       <span class="muted">Written by ${esc(v.lesson.model)} · ${esc(v.lesson.generatedAt.slice(0, 10))}</span>
     </footer>`);
@@ -407,6 +423,84 @@ export function renderCitations(cs: Citation[]): string {
       }</li>`,
     )
     .join('')}</ul>`;
+}
+
+const DEPTH_NAMES: [AskDepth, string, string][] = [
+  ['fast', 'Quick', 'A short answer from the Fast model'],
+  ['standard', 'Standard', 'The Standard model'],
+  ['deep', 'Deep', 'The Deep model, for harder questions; costs more'],
+];
+
+function tokensText(n: number): string {
+  return n < 1000 ? `${n} tokens` : `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k tokens`;
+}
+
+/**
+ * "Your questions" on a page, the question being answered, and suggested questions. Replaced on
+ * its own as answers arrive (so the ask box keeps what is being typed), so it has an id.
+ */
+export function renderQuestions(a: AskState): string {
+  const items = a.items.map((q) => {
+    const when = q.askedAt ? q.askedAt.slice(0, 10) : '';
+    const meta = [
+      q.model && esc(q.model),
+      DEPTH_NAMES.find(([d]) => d === q.depth)?.[1],
+      q.tokens ? tokensText(q.tokens) : '',
+      q.lookups ? `looked in the code ${q.lookups} ${q.lookups === 1 ? 'time' : 'times'}` : '',
+      when,
+    ].filter(Boolean);
+    const lesson = q.lesson
+      ? `<div class="chips"><button class="chip" data-action="lesson" data-ref="${esc(q.lesson)}"><span class="chip-kind">lesson</span>${esc(a.names[q.lesson] ?? q.lesson)}</button></div>`
+      : '';
+    return `<div class="qa">
+      <p class="q">${esc(q.question)}</p>
+      ${q.changed ? `<p class="trust guess">The code this answer is about has changed since it was written. <button class="link" data-action="ask-again" data-at="${esc(q.askedAt)}">Ask again</button></p>` : ''}
+      <div class="body">${markdown(q.answer)}</div>
+      ${renderCitations(q.citations)}${lesson}
+      <div class="qa-meta"><span class="muted">${meta.join(' · ')}</span>
+        <button class="link" data-action="ask-wrong" data-at="${esc(q.askedAt)}">This is wrong</button>
+        <button class="link" data-action="ask-remove" data-at="${esc(q.askedAt)}">Remove</button></div>
+    </div>`;
+  });
+  const p = a.pending;
+  if (p) {
+    items.push(
+      p.error
+        ? `<div class="qa"><p class="q">${esc(p.question)}</p><div class="callout warn">${esc(p.error)}</div><p><button data-action="ask-retry">Try again</button> <button class="link" data-action="ask-dismiss">Dismiss</button></p></div>`
+        : `<div class="qa"><p class="q">${esc(p.question)}</p><p class="muted"><span class="spinner"></span>${p.looking ? 'Thinking, and looking in the code if it needs to…' : 'Thinking…'}</p></div>`,
+    );
+  }
+  const n = a.items.length;
+  const list = items.length
+    ? `<section class="box tint-blue"><div class="qa-head"><h2>Your questions${n ? ` (${n})` : ''}</h2>${
+        n ? '<span class="muted">Saved with this page · <button class="link" data-action="ask-clear">Clear</button></span>' : ''
+      }</div>${items.join('')}</section>`
+    : '';
+  const next =
+    a.suggestions.length && !p
+      ? `<div class="accent-blue"><h2>Ask next</h2><div class="chips">${a.suggestions
+          .map((s) => `<button class="chip" data-action="ask-suggest" data-question="${esc(s)}">${esc(s)}</button>`)
+          .join('')}</div></div>`
+      : '';
+  return `<section id="questions">${list}${next}</section>`;
+}
+
+/** The box at the bottom of the tab for asking a follow-up question. */
+export function renderAskBox(a: AskState): string {
+  const earlier = Math.min(a.items.length, 3);
+  const look = a.lookAllowed && a.look;
+  return `<form class="askbox" id="askbox" data-depth="${a.depth}" data-est-look="${esc(a.estimate.look)}" data-est-plain="${esc(a.estimate.plain)}"${a.pending && !a.pending.error ? ' data-busy="true"' : ''}>
+    <div class="ask-about muted">Asking about <strong>${esc(a.topic)}</strong>${earlier ? ` · with your last ${earlier === 1 ? 'question' : `${earlier} questions`}` : ''}</div>
+    <div class="ask-row"><textarea id="ask-input" rows="2" aria-label="Your question" placeholder="Ask a follow-up question… (Enter to send, Shift+Enter for a new line)"></textarea>
+    <button type="submit" class="primary" id="ask-send"${a.pending && !a.pending.error ? ' disabled' : ''}>Ask</button></div>
+    <div class="ask-opts">
+      <div class="seg" role="group" aria-label="Answer depth">${DEPTH_NAMES.map(
+        ([d, label, title]) => `<button type="button" data-askdepth="${d}" title="${esc(title)}" class="${d === a.depth ? 'sel' : ''}" aria-pressed="${d === a.depth}">${label}</button>`,
+      ).join('')}</div>
+      <label class="ask-look"${a.lookAllowed ? ' title="Lets the AI search and read a few files before it answers. Uses more tokens."' : ' title="Turned off by the codelearn.ai.lookups setting"'}><input type="checkbox" id="ask-look"${look ? ' checked' : ''}${a.lookAllowed ? '' : ' disabled'}> Look in the code</label>
+      <span class="muted ask-est" id="ask-est">1 request · ${esc(look ? a.estimate.look : a.estimate.plain)}</span>
+    </div>
+  </form>`;
 }
 
 const ZOOMS: [Zoom, string][] = [
@@ -810,6 +904,21 @@ svg.diagram .arrowhead { fill: var(--vscode-foreground); fill-opacity: .7; }
 .flow-steps { padding-left: 22px; }
 .flow-steps > li { margin-bottom: 12px; }
 .flow-steps p { margin: 4px 0; }
+.qa + .qa { border-top: 1px solid var(--vscode-panel-border, #8884); padding-top: 10px; }
+.qa .body > p:first-child { font-size: 1em; }
+.qa-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; justify-content: space-between; }
+.qa-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: .88em; margin-top: 6px; }
+.askbox { position: sticky; bottom: 0; margin: 22px -20px -32px; padding: 10px 20px 12px; background: var(--vscode-editor-background); border-top: 1px solid var(--vscode-panel-border, #8884); box-shadow: 0 -6px 12px -10px rgba(0, 0, 0, .5); }
+.ask-about { font-size: .9em; margin-bottom: 6px; }
+.ask-about strong { color: var(--vscode-foreground); font-weight: 600; }
+.ask-row { display: flex; gap: 8px; align-items: flex-end; }
+.ask-row textarea { flex: 1; min-width: 0; resize: vertical; min-height: 2.4em; max-height: 14em; font: inherit; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, var(--vscode-panel-border, #8884)); border-radius: 3px; padding: 6px 8px; }
+.ask-row textarea:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.ask-row textarea::placeholder { color: var(--vscode-input-placeholderForeground); }
+.ask-opts { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin-top: 8px; font-size: .9em; }
+.ask-opts .seg button { padding: 2px 9px; }
+.ask-look { display: inline-flex; gap: 5px; align-items: center; cursor: pointer; }
+.ask-est { margin-left: auto; }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 `;
 
@@ -826,14 +935,43 @@ document.addEventListener('keydown', (ev) => {
 // Parts of the page that finish later, such as a lesson's examples, arrive on their own.
 window.addEventListener('message', (ev) => {
   const m = ev.data;
-  if (m && m.type === 'replace') { const el = document.getElementById(m.id); if (el) el.outerHTML = m.html; }
+  if (m && m.type === 'replace') {
+    const el = document.getElementById(m.id);
+    if (el) el.outerHTML = m.html;
+    // A new question or answer: bring it into view above the ask box.
+    if (m.scroll) { const qs = document.querySelectorAll('#questions .qa'); const last = qs[qs.length - 1]; if (last) last.scrollIntoView({ block: 'nearest' }); }
+  }
+  if (m && m.type === 'ask-busy') {
+    const form = document.getElementById('askbox');
+    if (form) { form.dataset.busy = m.busy ? 'true' : ''; document.getElementById('ask-send').disabled = !!m.busy; }
+  }
 });
+// The ask box: Enter sends, Shift+Enter starts a new line. Depth and "Look in the code" are read when sending.
+const askForm = document.getElementById('askbox');
+const askWith = (question) => {
+  if (!askForm || askForm.dataset.busy === 'true' || !question.trim()) return false;
+  const look = document.getElementById('ask-look');
+  vscode.postMessage({ action: 'ask', question: question.trim(), depth: askForm.dataset.depth, look: look && look.checked ? 'true' : '' });
+  return true;
+};
+if (askForm) {
+  const input = document.getElementById('ask-input');
+  askForm.addEventListener('submit', (ev) => { ev.preventDefault(); if (askWith(input.value)) input.value = ''; });
+  input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); askForm.requestSubmit(); } });
+  askForm.querySelectorAll('[data-askdepth]').forEach((b) => b.addEventListener('click', () => {
+    askForm.dataset.depth = b.dataset.askdepth;
+    askForm.querySelectorAll('[data-askdepth]').forEach((x) => { x.classList.toggle('sel', x === b); x.setAttribute('aria-pressed', String(x === b)); });
+  }));
+  const look = document.getElementById('ask-look');
+  look.addEventListener('change', () => { document.getElementById('ask-est').textContent = '1 request · ' + (look.checked ? askForm.dataset.estLook : askForm.dataset.estPlain); });
+}
 document.addEventListener('mouseup', (ev) => { if (ev.button === 3) { ev.preventDefault(); goBack(); } });
 document.addEventListener('click', (ev) => {
   const el = ev.target.closest('[data-action]');
   if (!el) return;
   if (el.tagName === 'A') ev.preventDefault();
   const action = el.dataset.action;
+  if (action === 'ask-suggest') { askWith(el.dataset.question); return; }
   if (action === 'answer') {
     const box = el.closest('.check');
     box.querySelectorAll('.opt').forEach((o) => o.classList.remove('right', 'wrong'));

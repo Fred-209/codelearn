@@ -3,8 +3,8 @@ import { createHash } from 'crypto';
 import * as fs from 'fs';
 import { slug } from '../ai/normalize';
 import { RepoIdentity, resolveRepoIdentity } from './gitIdentity';
-import { migrateExplanation, migrateLesson, migrateMap, migrateWalkthrough } from './migrate';
-import type { ConceptStatus, Explanation, LearnerProfile, Lesson, RepoMap, Walkthrough } from './types';
+import { migrateExplanation, migrateLesson, migrateMap, migrateQuestions, migrateWalkthrough } from './migrate';
+import type { AskDepth, ConceptStatus, Explanation, LearnerProfile, Lesson, QuestionThread, RepoMap, Walkthrough } from './types';
 
 export function hash(text: string): string {
   return createHash('sha1').update(text).digest('hex').slice(0, 16);
@@ -13,6 +13,7 @@ export function hash(text: string): string {
 const PROFILE_KEY = 'codelearn.profile';
 const STATUS_KEY = 'codelearn.conceptStatus';
 const VIEW_KEY = 'codelearn.walkthroughView';
+const ASK_KEY = 'codelearn.askPrefs';
 
 /**
  * Everything codelearn saves, in VS Code's private storage for this extension:
@@ -21,6 +22,7 @@ const VIEW_KEY = 'codelearn.walkthroughView';
  *   <globalStorage>/repos/<repoKey>/lessons/<concept>.<depth>.json      (repo-specific concepts)
  *   <globalStorage>/repos/<repoKey>/explanations/<hash>.json
  *   <globalStorage>/repos/<repoKey>/walkthroughs/<id>.json
+ *   <globalStorage>/repos/<repoKey>/questions/<hash of page key>.json      (follow-up questions per page)
  *   <globalStorage>/library/<concept-name>.<depth>.<profile>.json        (general concepts, shared by all repos)
  *
  * Learner profile and concept status live in globalState, so they follow the
@@ -139,6 +141,32 @@ export class Store {
 
   async saveWalkthrough(w: Walkthrough): Promise<void> {
     return this.writeJson(vscode.Uri.joinPath(await this.repoDir(), 'walkthroughs', `${slug(w.id)}.json`), w);
+  }
+
+  // ---- follow-up questions ----
+
+  async getQuestions(key: string): Promise<QuestionThread> {
+    return migrateQuestions(await this.readJson(vscode.Uri.joinPath(await this.repoDir(), 'questions', `${hash(key)}.json`)), key);
+  }
+
+  async saveQuestions(thread: QuestionThread): Promise<void> {
+    const uri = vscode.Uri.joinPath(await this.repoDir(), 'questions', `${hash(thread.key)}.json`);
+    if (thread.items.length) return this.writeJson(uri, thread);
+    try {
+      await vscode.workspace.fs.delete(uri, { useTrash: false });
+    } catch {
+      // nothing saved
+    }
+  }
+
+  /** The depth and "Look in the code" choice from the last question, offered again next time. */
+  getAskPrefs(): { depth: AskDepth; look: boolean } {
+    const p = this.context.globalState.get<{ depth?: AskDepth; look?: boolean }>(ASK_KEY, {});
+    return { depth: p.depth === 'fast' || p.depth === 'deep' ? p.depth : 'standard', look: p.look !== false };
+  }
+
+  setAskPrefs(p: { depth: AskDepth; look: boolean }): Thenable<void> {
+    return this.context.globalState.update(ASK_KEY, p);
   }
 
   // ---- learner ----

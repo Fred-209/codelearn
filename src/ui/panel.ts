@@ -1,17 +1,19 @@
 import * as vscode from 'vscode';
 import { randomBytes } from 'crypto';
 import type { Zoom } from '../ai/prompts';
-import { askPrompt } from '../ai/prompts';
 import type { ExampleSearch } from '../learn/examples';
 import { Explainer, ExplainTarget } from '../learn/explain';
 import type { CodeRefIndex } from '../learn/codeRefs';
-import { openRef, relPath } from '../learn/files';
+import { numberedRange, openRef, readText, relPath } from '../learn/files';
 import { Lessons } from '../learn/lessons';
 import { placesFor } from '../learn/places';
+import { clip, estimateText, estimateTokens, mapItemContext, suggestions } from '../learn/questionText';
+import { AskOptions, AskPage, Questions, SavedAnswer } from '../learn/questions';
+import { hash } from '../store/store';
 import { reportError, Services } from '../services';
-import type { Depth } from '../store/types';
+import type { AskDepth, Depth } from '../store/types';
 import type { PanelHost, WalkState } from '../walkthrough/controller';
-import { MapItemType, page, renderBackBar, renderCodebase, renderView, View, withRefs } from './render';
+import { AskState, MapItemType, page, renderBackBar, renderCodebase, renderQuestions, renderView, View, withRefs } from './render';
 import type { RepoMap } from '../store/types';
 
 /** A page in the tab's history, and how to show it again. */
@@ -40,6 +42,24 @@ function mapItemTitle(map: RepoMap, type: MapItemType, id: string): string {
   }
 }
 
+/** The page questions are asked on, with what it says for the prompt and what it suggests asking. */
+interface QuestionPage extends AskPage {
+  /** The page's own text, sent with a question. */
+  extra: (v: View) => string;
+  /** Questions the page suggests. */
+  next?: (v: View) => string[] | undefined;
+}
+
+/** A question being answered, or one that failed. */
+interface PendingQuestion {
+  key: string;
+  question: string;
+  opts: AskOptions;
+  /** When asking again: the answer this one replaces. */
+  replaces?: string;
+  error?: string;
+}
+
 export interface PanelActions {
   walk(op: 'next' | 'back' | 'end' | 'inline' | 'panelClosed' | 'goto', index?: number): void;
   walkFlow(flowId: string): void;
@@ -66,14 +86,25 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
   /** The page on show, and whether its script has loaded; updates wait until it has. */
   private pageId = '';
   private loaded = false;
-  private pending: { id: string; html: string }[] = [];
+  private pending: { id: string; html: string; scroll?: boolean }[] = [];
+  /** Follow-up questions: the page they're asked on, its saved answers, and one being answered. */
+  private readonly questions: Questions;
+  private askPage: QuestionPage | undefined;
+  private asked: SavedAnswer[] = [];
+  private asking: PendingQuestion | undefined;
+  private askWork: vscode.CancellationTokenSource | undefined;
+  private beforeWalkPage: QuestionPage | undefined;
+  /** Counts walkthrough steps shown, so a slow earlier step doesn't draw over a later one. */
+  private walkShown = 0;
 
   constructor(
     private readonly s: Services,
     private readonly lessons: Lessons,
     private readonly explainer: Explainer,
     private readonly actions: PanelActions,
-  ) {}
+  ) {
+    this.questions = new Questions(s);
+  }
 
   // ---- lessons ----
 
@@ -82,8 +113,9 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
     const status = this.s.store.getStatus(concept.name);
     const d: Depth = depth ?? (status === 'known' ? 'refresher' : this.s.store.getProfile()?.experience === 'new' ? 'scratch' : 'standard');
     this.visit({ key: `lesson:${concept.id}`, title: concept.name, open: () => this.openLesson(concept.id, d) });
+    await this.enterPage({ key: `lesson:${concept.id}`, topic: `the lesson on ${concept.name}`, extra: lessonText, next: (v) => (v.kind === 'lesson' ? v.lesson?.next : undefined) });
     const names = await this.names();
-    const base = { kind: 'lesson' as const, concept, depth: d, status, answers: [], names };
+    const base = { kind: 'lesson' as const, concept, depth: d, status, names };
 
     const cached = await this.lessons.cached(concept, d);
     if (cached) return this.showLesson({ ...base, lesson: cached });
@@ -115,13 +147,13 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
   }
 
   /** Replaces one element of the page on show, once the page can take it. */
-  private patch(id: string, html: string): void {
+  private patch(id: string, html: string, scroll?: boolean): void {
     if (!this.panel?.visible) {
       this.stale = true;
     } else if (this.loaded) {
-      void this.panel.webview.postMessage({ type: 'replace', id, html });
+      void this.panel.webview.postMessage({ type: 'replace', id, html, scroll });
     } else {
-      this.pending.push({ id, html });
+      this.pending.push({ id, html, scroll });
     }
   }
 
@@ -145,7 +177,20 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
       zoom === 'line' && target.ladder && target.scope !== undefined
         ? { smaller: target.scope > 0, larger: target.scope < target.ladder.length - 1 }
         : undefined;
-    const base = { kind: 'explain' as const, file: relPath(target.uri), lines, zoom, names, scope, places: await this.places(target.uri) };
+    const file = relPath(target.uri);
+    const key = zoom === 'line' ? `explain:line:${file}:${target.label ?? `${target.startLine + 1}-${target.endLine + 1}`}${target.focus ? `:${hash(target.focus)}` : ''}` : `explain:${zoom}:${file}`;
+    await this.enterPage({
+      key,
+      topic: zoom === 'line' ? `${file}, ${lines}` : zoom === 'file' ? `the file ${file}` : `the bigger flow ${file} is part of`,
+      code: await this.explainer.askCode(zoom, target).catch(() => undefined),
+      extra: (v) => {
+        const parts = [target.within ? `This code is inside ${target.within}.` : '', target.focus ? `The learner selected exactly:\n${target.focus}` : ''];
+        if (v.kind === 'explain' && v.explanation) parts.push(`The explanation the learner is reading ("${v.explanation.title}"):\n${v.explanation.body}`);
+        return parts.filter(Boolean).join('\n\n');
+      },
+      next: (v) => (v.kind === 'explain' ? v.explanation?.next : undefined),
+    });
+    const base = { kind: 'explain' as const, file, lines, zoom, names, scope, places: await this.places(target.uri) };
     const cached = force ? undefined : await this.explainer.cached(zoom, target);
     if (cached) return this.show({ ...base, explanation: cached });
 
@@ -163,6 +208,13 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
     const target: ExplainTarget = { uri, startLine: Math.max(0, line - 1), endLine: line - 1 };
     this.explainTarget = target;
     this.highlight(undefined);
+    const doc = await vscode.workspace.openTextDocument(uri);
+    await this.enterPage({
+      key: `quick:${relPath(uri)}:${word}`,
+      topic: `"${word}" in ${relPath(uri)}, line ${line}`,
+      code: numberedRange(doc, line - 9, line + 7),
+      extra: (v) => (v.kind === 'explain' && v.explanation ? `What codelearn said about "${word}":\n${v.explanation.body}` : ''),
+    });
     const base = {
       kind: 'explain' as const,
       file: relPath(uri),
@@ -191,15 +243,51 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
       });
       return;
     }
-    this.visit({ key: `map:${type}:${id}`, title: mapItemTitle(map, type, id), open: () => this.openMapItem(type, id) });
+    const title = mapItemTitle(map, type, id);
+    this.visit({ key: `map:${type}:${id}`, title, open: () => this.openMapItem(type, id) });
+    await this.enterPage({ key: `map:${type}:${id}`, topic: `the map page "${title}"`, extra: () => mapItemContext(map, type, id) });
     this.show({ kind: 'mapItem', map, type, id });
   }
 
   // ---- walkthroughs (PanelHost) ----
 
   showWalkthrough(state: WalkState): void {
-    if (this.view?.kind !== 'walkthrough') this.beforeWalk = this.view;
-    void this.names().then((names) => this.show({ kind: 'walkthrough', walkthrough: state.walkthrough, index: state.index, names }));
+    if (this.view?.kind !== 'walkthrough') {
+      this.beforeWalk = this.view;
+      this.beforeWalkPage = this.askPage;
+    }
+    const shown = ++this.walkShown;
+    void Promise.all([this.names(), this.walkPage(state)]).then(([names]) => {
+      if (shown === this.walkShown) this.show({ kind: 'walkthrough', walkthrough: state.walkthrough, index: state.index, names });
+    });
+  }
+
+  /** Questions on a walkthrough are asked about its current step. */
+  private async walkPage(state: WalkState): Promise<void> {
+    const w = state.walkthrough;
+    const step = w.steps[state.index];
+    if (!step) return;
+    const root = this.s.store.root;
+    const text = root ? await readText(root, step.file) : undefined;
+    const from = Math.max(1, step.line - 3);
+    const code = text
+      ? text
+          .split(/\r?\n/)
+          .slice(from - 1, (step.endLine ?? step.line) + 8)
+          .map((l, i) => `${from + i}| ${l}`)
+          .join('\n')
+      : undefined;
+    await this.enterPage({
+      key: `walk:${w.id}:${state.index}`,
+      topic: `step ${state.index + 1} of the walkthrough "${w.title}" (${step.file}:${step.line})`,
+      code: code && `${step.file}\n${code}`,
+      extra: () =>
+        [
+          `Walkthrough "${w.title}": ${w.summary}`,
+          `Steps:\n${w.steps.map((st, i) => `${i + 1}. ${st.file}:${st.line} ${st.title}`).join('\n')}`,
+          `The current step, ${state.index + 1} ("${step.title}"):\n${step.body}`,
+        ].join('\n\n'),
+    });
   }
 
   closeWalkthrough(): void {
@@ -207,7 +295,8 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
     const back = this.beforeWalk;
     this.beforeWalk = undefined;
     if (back) {
-      this.show(back);
+      if (this.beforeWalkPage) void this.enterPage(this.beforeWalkPage).then(() => this.show(back));
+      else this.show(back);
     } else {
       this.view = undefined;
       this.panel?.dispose();
@@ -274,7 +363,162 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
     this.pageId = nonce;
     const previous = view.kind === 'walkthrough' ? undefined : this.history.at(-1);
     const refs = this.refIndex();
-    panel.webview.html = page(`${previous ? renderBackBar(previous.title) : ''}${renderView(view, refs && { index: refs })}`, nonce, panel.webview.cspSource);
+    panel.webview.html = page(`${previous ? renderBackBar(previous.title) : ''}${renderView(this.withAsk(view), refs && { index: refs })}`, nonce, panel.webview.cspSource);
+  }
+
+  // ---- follow-up questions ----
+
+  /** Makes `p` the page questions are asked on, loading its saved questions when it changed. */
+  private async enterPage(p: QuestionPage): Promise<void> {
+    const same = this.askPage?.key === p.key;
+    this.askPage = p;
+    if (same && p.code === undefined) return;
+    try {
+      this.asked = await this.questions.load(p);
+    } catch (e) {
+      this.asked = [];
+      this.s.log.warn(`Loading saved questions failed: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+
+  private get lookAllowed(): boolean {
+    return !!this.s.store.root && vscode.workspace.getConfiguration('codelearn').get<boolean>('ai.lookups', true);
+  }
+
+  /** The view with its questions and ask box, once the page has something to ask about. */
+  private withAsk(view: View): View {
+    const ask = this.askState(view);
+    return ask ? ({ ...view, ask } as View) : view;
+  }
+
+  private askState(view: View): AskState | undefined {
+    const p = this.askPage;
+    if (!p) return undefined;
+    const ready =
+      (view.kind === 'lesson' && !!view.lesson && !view.generating) ||
+      (view.kind === 'explain' && !!view.explanation && !view.generating) ||
+      view.kind === 'walkthrough' ||
+      view.kind === 'mapItem';
+    if (!ready) return undefined;
+    const prefs = this.s.store.getAskPrefs();
+    const pending = this.asking?.key === p.key ? this.asking : undefined;
+    const size = (p.code?.length ?? 0) + p.extra(view).length;
+    return {
+      topic: p.topic,
+      items: this.asked,
+      pending: pending && { question: pending.question, looking: pending.opts.look, error: pending.error },
+      suggestions: suggestions(p.next?.(view), this.asked),
+      depth: prefs.depth,
+      look: prefs.look,
+      lookAllowed: this.lookAllowed,
+      estimate: { look: estimateText(estimateTokens(size, this.asked, true)), plain: estimateText(estimateTokens(size, this.asked, false)) },
+      names: 'names' in view ? view.names : {},
+    };
+  }
+
+  private patchQuestions(scroll = false): void {
+    const ask = this.view && this.askState(this.view);
+    if (!ask) return;
+    const refs = this.refIndex();
+    this.patch('questions', withRefs(refs && { index: refs }, () => renderQuestions(ask)), scroll);
+  }
+
+  private async askQuestion(question: string, opts: AskOptions, replaces?: string): Promise<void> {
+    const p = this.askPage;
+    const view = this.view;
+    if (!p || !view || !question.trim()) return;
+    if (this.asking && !this.asking.error) {
+      if (this.asking.key !== p.key) vscode.window.showInformationMessage('codelearn: still answering your question on another page. Ask again when it is done.');
+      return;
+    }
+    if (!this.lookAllowed) opts = { ...opts, look: false };
+    const pending: PendingQuestion = { key: p.key, question, opts, replaces };
+    this.asking = pending;
+    // A "This is wrong" retry uses the Deep model; don't make that the default for next time.
+    if (!opts.feedback) await this.s.store.setAskPrefs({ depth: opts.depth, look: opts.look });
+    this.patchQuestions(true);
+    this.postBusy(true);
+    this.askWork?.cancel();
+    const cts = (this.askWork = new vscode.CancellationTokenSource());
+    const earlier = this.asked.filter((q) => q.askedAt !== replaces);
+    try {
+      await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'codelearn: answering your question' }, async () => {
+        const qa = await this.questions.ask(p, p.extra(view), question, opts, earlier, cts.token);
+        const items = await this.questions.save(p.key, qa, replaces);
+        if (this.asking === pending) this.asking = undefined;
+        if (this.askPage?.key === p.key) {
+          // Keep the "code changed" marks worked out when the page opened; the new answer has none.
+          const changed = new Set(this.asked.filter((q) => q.changed).map((q) => q.askedAt));
+          this.asked = items.map((q) => (changed.has(q.askedAt) ? { ...q, changed: true } : q));
+          this.patchQuestions(true);
+        }
+      });
+    } catch (e) {
+      if (cts.token.isCancellationRequested) {
+        if (this.asking === pending) this.asking = undefined;
+      } else {
+        this.s.log.error(`Answering a question failed: ${e instanceof Error ? e.message : e}`);
+        pending.error = `Couldn't answer: ${e instanceof Error ? e.message : String(e)}`;
+      }
+      if (this.askPage?.key === p.key) this.patchQuestions(true);
+    } finally {
+      this.postBusy(false);
+      if (this.askWork === cts) this.askWork = undefined;
+      cts.dispose();
+    }
+  }
+
+  private postBusy(busy: boolean): void {
+    if (this.panel?.visible && this.loaded) void this.panel.webview.postMessage({ type: 'ask-busy', busy });
+  }
+
+  private async onAskAction(m: Record<string, string>): Promise<void> {
+    const p = this.askPage;
+    if (!p) return;
+    const q = this.asked.find((x) => x.askedAt === m.at);
+    const prefs = this.s.store.getAskPrefs();
+    switch (m.action) {
+      case 'ask': {
+        const depth: AskDepth = m.depth === 'fast' || m.depth === 'deep' ? m.depth : 'standard';
+        return this.askQuestion(m.question ?? '', { depth, look: m.look === 'true' });
+      }
+      case 'ask-again':
+        if (q) return this.askQuestion(q.question, { depth: q.depth, look: prefs.look }, q.askedAt);
+        return;
+      case 'ask-wrong': {
+        if (!q) return;
+        const feedback = await vscode.window.showInputBox({
+          title: 'What is wrong with this answer?',
+          prompt: 'Optional, but it helps. codelearn will check the code again and answer with the Deep model.',
+          ignoreFocusOut: true,
+        });
+        if (feedback === undefined) return;
+        return this.askQuestion(q.question, { depth: 'deep', look: true, feedback: feedback || 'The learner says it is wrong but gave no details.' }, q.askedAt);
+      }
+      case 'ask-retry': {
+        const a = this.asking;
+        if (a?.error && a.key === p.key) {
+          this.asking = undefined;
+          return this.askQuestion(a.question, a.opts, a.replaces);
+        }
+        return;
+      }
+      case 'ask-dismiss':
+        if (this.asking?.error) this.asking = undefined;
+        return this.patchQuestions();
+      case 'ask-remove':
+        if (!q) return;
+        await this.questions.remove(p.key, q.askedAt);
+        this.asked = this.asked.filter((x) => x !== q);
+        return this.patchQuestions();
+      case 'ask-clear': {
+        const ok = await vscode.window.showWarningMessage(`Remove all ${this.asked.length} questions on this page?`, { modal: true }, 'Remove');
+        if (ok !== 'Remove') return;
+        await this.questions.remove(p.key);
+        this.asked = [];
+        return this.patchQuestions();
+      }
+    }
   }
 
   /**
@@ -322,6 +566,8 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
       this.view = undefined;
       this.history = [];
       this.current = undefined;
+      this.askPage = undefined;
+      this.asked = [];
       this.work?.cancel();
       if (wasWalk) this.actions.walk('panelClosed');
     });
@@ -400,7 +646,13 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
       case 'wrong':
         return this.reportWrong();
       case 'ask':
-        return this.ask();
+      case 'ask-again':
+      case 'ask-wrong':
+      case 'ask-retry':
+      case 'ask-dismiss':
+      case 'ask-remove':
+      case 'ask-clear':
+        return this.onAskAction(m);
       case 'map':
         return this.openMapItem(m.type as MapItemType, m.id);
       case 'explore':
@@ -450,27 +702,9 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
     }
   }
 
-  private async ask(): Promise<void> {
-    const v = this.view;
-    if (v?.kind !== 'lesson') return;
-    const question = await vscode.window.showInputBox({ title: `Ask about ${v.concept.name}`, ignoreFocusOut: true });
-    if (!question) return;
-    const entry: { question: string; answer?: string } = { question };
-    const answers = [...v.answers, entry];
-    this.show({ ...v, answers });
-    await this.run('answering your question', async (token) => {
-      const context = [v.concept.usage, v.lesson?.body.slice(0, 3000)].filter(Boolean).join('\n\n');
-      const res = await this.s.ai.complete(
-        { slot: 'standard', ...askPrompt(question, v.concept.name, context, this.s.store.getProfile()), justification: 'codelearn answers your question.', purpose: `question: ${v.concept.name}` },
-        token,
-      );
-      entry.answer = res.text;
-      if (this.view?.kind === 'lesson' && this.view.concept.id === v.concept.id) this.show({ ...this.view, answers });
-    });
-  }
-
   dispose(): void {
     this.work?.cancel();
+    this.askWork?.cancel();
     this.panel?.dispose();
     this.marker.dispose();
   }
@@ -516,4 +750,20 @@ function titleFor(v: View): string {
     default:
       return 'codelearn';
   }
+}
+
+/** A lesson's text, sent with a question about it. */
+function lessonText(v: View): string {
+  if (v.kind !== 'lesson') return '';
+  const c = v.concept;
+  const parts = [`Concept: ${c.name} (${c.kind}). ${c.summary}`];
+  if (c.usage) parts.push(`How this repo uses it: ${c.usage}`);
+  if (v.lesson) {
+    parts.push(`The lesson the learner is reading (${v.depth} depth):\n${clip(v.lesson.body, 5000)}`);
+    if (v.lesson.pitfalls.length) parts.push(`Pitfalls it lists: ${v.lesson.pitfalls.join(' | ')}`);
+  }
+  for (const e of v.examples?.examples.slice(0, 2) ?? []) {
+    parts.push(`Example from this repo, ${e.file}:\n${e.lines.map((l, i) => `${e.start + i}| ${l}`).join('\n')}`);
+  }
+  return parts.join('\n\n');
 }

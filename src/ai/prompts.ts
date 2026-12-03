@@ -394,6 +394,7 @@ Produce JSON with this schema:
   "comparisons": [{ "known": string, "here": string, "note": string }],  // 0-3 accurate comparisons to things the learner knows; note says where it breaks down. [] if none fit.
   "pitfalls": string[],          // 1-4 common mistakes
   "check": { "question": string, "options": string[], "answer": number, "explanation": string },  // one multiple-choice question testing understanding, not recall of trivia; answer is the 0-based index
+  "next": string[],              // 2-3 short follow-up questions this learner might ask after reading, under 70 characters each
   "patterns": string[],          // 2-5 short pieces of code that show this concept in use, exactly as they would appear in source files or templates (e.g. "data-bind=\\"", "ko.computed(", ".Where("), for finding real examples by text search
   ${docs}
 }
@@ -431,7 +432,8 @@ Produce JSON with this schema:
   "title": string,               // a few words
   "body": string,                // Markdown, 100-400 words. Refer to line numbers. No links.
   "conceptIds": string[],        // ids from the known concepts list that this code uses
-  "citations": [${CITATION_SCHEMA}]
+  "citations": [${CITATION_SCHEMA}],
+  "next": string[]               // 2-3 short follow-up questions this learner might ask about this code, under 70 characters each
 }
 ${JSON_ONLY}`,
   };
@@ -492,12 +494,53 @@ ${JSON_ONLY}`,
   };
 }
 
-export function askPrompt(question: string, topic: string, context: string, profile: LearnerProfile | undefined) {
+/** An earlier question on the same page, so a follow-up like "why?" makes sense. */
+export interface AskTurn {
+  question: string;
+  answer: string;
+}
+
+/** What the learner is looking at when they ask, for a follow-up question. */
+export interface AskContext {
+  /** e.g. "the lesson on LINQ", "lines 46-55 of src/users.ts". */
+  topic: string;
+  /** The page's own text and code, already clipped. */
+  context: string;
+  /** The last few questions on this page, oldest first. */
+  history: AskTurn[];
+  /** Concept ids the map knows, so an answer can point at a lesson. */
+  concepts?: string[];
+  /** The model may look things up in the repo. */
+  lookups: boolean;
+  /** Set when the learner said the previous answer to this question was wrong. */
+  feedback?: string;
+}
+
+export function askPrompt(question: string, ctx: AskContext, profile: LearnerProfile | undefined) {
+  const history = ctx.history.length
+    ? `\nEarlier questions on this page, oldest first:\n${ctx.history.map((h) => `Q: ${h.question}\nA: ${h.answer}`).join('\n\n')}\n`
+    : '';
+  const look = ctx.lookups
+    ? 'If the context does not show the code the answer depends on, look it up in the repository before answering, and cite what you read.'
+    : 'Answer from the context above; you cannot look anything else up. If the answer depends on code you cannot see, say so.';
   return {
     system: `${TEACHER}\n\n${learnerText(profile)}`,
-    user: `The learner is studying "${topic}" and asks: ${question}
+    user: `The learner is reading ${ctx.topic} in their editor and asks a follow-up question.
 
-${context ? `Context:\n${context}\n` : ''}
-Answer in Markdown, 50-250 words. Be direct.`,
+Context:
+${ctx.context || '(none)'}
+${history}${ctx.concepts?.length ? `\nKnown concepts (ids): ${ctx.concepts.join(', ')}\n` : ''}
+Question: ${question}
+${ctx.feedback ? `\nThe learner said the previous answer to this question was wrong: "${ctx.feedback}". Check the code carefully and correct it.\n` : ''}
+${look} Answer the question that was asked, directly, for this learner.
+
+Produce JSON with this schema:
+{
+  "answer": string,              // Markdown, 40-250 words. Refer to files and line numbers. No links.
+  "citations": [${CITATION_SCHEMA}],  // 0-5 places in the repository the answer relies on
+  "next": string[],              // 0-3 short follow-up questions this learner might ask next, under 70 characters each
+  "lesson": string               // a concept id from the known list (or a plain name) worth a lesson of its own after this answer, or ""
+}
+${JSON_ONLY}`,
   };
 }

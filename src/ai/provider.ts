@@ -65,7 +65,7 @@ export async function completeJson<T>(
   req: AIRequest,
   normalize: (value: unknown) => T,
   token?: CancellationToken,
-): Promise<{ value: T; model: string }> {
+): Promise<{ value: T; model: string; tokens?: number; lookups?: number }> {
   const parse = (r: AIResult): T => {
     if (!r.text.trim()) {
       throw new AIEmptyReplyError(`${r.model} sent back an empty reply. Try again, or pick another model for the ${req.slot} slot with "codelearn: Choose AI models".`);
@@ -73,9 +73,13 @@ export async function completeJson<T>(
     return normalize(extractJson(r.text));
   };
 
+  const tokensOf = (...rs: AIResult[]) => {
+    const counted = rs.filter((r) => r.usage);
+    return counted.length ? counted.reduce((n, r) => n + r.usage!.input + r.usage!.output, 0) : undefined;
+  };
   const first = await provider.complete(req, token);
   try {
-    return { value: parse(first), model: first.model };
+    return { value: parse(first), model: first.model, tokens: tokensOf(first), lookups: first.lookups };
   } catch (e) {
     if (!(e instanceof JsonExtractError)) throw e;
     const cut = looksCutOff(first.text);
@@ -86,7 +90,7 @@ export async function completeJson<T>(
     // No lookups the second time: the model already had its chance to look, and it costs requests.
     const retry = await provider.complete({ ...req, lookups: undefined, user: `${req.user}\n\n${ask}` }, token);
     try {
-      return { value: parse(retry), model: retry.model };
+      return { value: parse(retry), model: retry.model, tokens: tokensOf(first, retry), lookups: first.lookups };
     } catch (e2) {
       if (!(e2 instanceof JsonExtractError)) throw e2;
       if (looksCutOff(retry.text)) {

@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { completeJson } from '../ai/provider';
-import { citations, obj, slug, str, strs } from '../ai/normalize';
+import { citations, nextQuestions, obj, slug, str, strs } from '../ai/normalize';
 import { explainPrompt, quickExplainPrompt, Zoom } from '../ai/prompts';
 import type { Services } from '../services';
 import { hash } from '../store/store';
@@ -18,7 +18,9 @@ function normalizeExplanation(v: unknown, model: string): Explanation {
   const o = obj(v);
   const body = str(o.body);
   if (!body) throw new Error('The AI reply had no explanation.');
+  const next = nextQuestions(o.next);
   return {
+    ...(next.length ? { next } : {}),
     title: str(o.title) || 'Explanation',
     body,
     conceptIds: strs(o.conceptIds).map(slug).slice(0, 12),
@@ -79,6 +81,13 @@ export class Explainer {
     const file = relPath(target.uri);
     const code = zoom === 'line' ? numberedRange(doc, target.startLine, target.endLine) + (target.focus ? `\n${target.focus}` : '') : doc.getText();
     return `explain|${zoom}|${file}|${hash(code)}|${this.s.store.profileHash()}`;
+  }
+
+  /** The code a follow-up question about this explanation is about, line-numbered. */
+  async askCode(zoom: Zoom, target: ExplainTarget): Promise<string> {
+    const doc = await vscode.workspace.openTextDocument(target.uri);
+    if (zoom === 'line') return numberedRange(doc, target.startLine, target.endLine);
+    return zoom === 'file' ? clip(numbered(doc.getText(), 800), 14_000) : clip(numbered(doc.getText(), 250), 8_000);
   }
 
   async cached(zoom: Zoom, target: ExplainTarget): Promise<Explanation | undefined> {

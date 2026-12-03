@@ -192,6 +192,8 @@ export interface Lesson {
   patterns?: string[];
   /** Pages from the official documentation (v3). */
   docs?: DocLink[];
+  /** Questions a learner might ask next, offered under the ask box. */
+  next?: string[];
 }
 
 export interface DocLink {
@@ -209,6 +211,39 @@ export interface Explanation {
   citations: Citation[];
   generatedAt: string;
   model: string;
+  /** Questions a learner might ask next, offered under the ask box. */
+  next?: string[];
+}
+
+/** How much model a follow-up question gets: the Fast, Standard or Deep slot. */
+export type AskDepth = 'fast' | 'standard' | 'deep';
+
+/** One follow-up question asked in the codelearn tab, and its answer. */
+export interface QuestionAnswer {
+  question: string;
+  /** Markdown. */
+  answer: string;
+  citations: Citation[];
+  model: string;
+  askedAt: string;
+  depth: AskDepth;
+  /** Input plus output tokens, as the provider reported or estimated them. */
+  tokens?: number;
+  /** Lookups the model made in the repo while answering. */
+  lookups?: number;
+  /** Hash of the code the page was about when asked; differs -> the code changed since. */
+  codeHash?: string;
+  /** Questions to offer next. */
+  next?: string[];
+  /** A concept worth a lesson of its own, named by the answer. */
+  lesson?: string;
+}
+
+/** The questions asked on one page (a lesson, an explanation, a walkthrough step, a map page). */
+export interface QuestionThread {
+  /** Which page, e.g. "lesson:linq" or "explain:line:src/a.ts:method run". */
+  key: string;
+  items: QuestionAnswer[];
 }
 
 export interface WalkthroughStep {

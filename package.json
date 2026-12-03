@@ -426,7 +426,7 @@
         "codelearn.ai.lookups": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Let the AI search and read files in this repo while it builds the map, explains code or writes a lesson about it. Read only, and capped per request (for example 12 lookups when following a flow). Files that usually hold secrets (`.env` files, keys, local settings) are kept out of its reach. Turn off to send only the code codelearn picks itself."
+          "markdownDescription": "Let the AI search and read files in this repo while it builds the map, explains code, writes a lesson or answers a follow-up question. Read only, and capped per request (for example 12 lookups when following a flow). Files that usually hold secrets (`.env` files, keys, local settings) are kept out of its reach. Turn off to send only the code codelearn picks itself."
         },
         "codelearn.hover.enabled": {
           "type": "boolean",
