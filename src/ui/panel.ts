@@ -11,7 +11,7 @@ import { placesFor } from '../learn/places';
 import { reportError, Services } from '../services';
 import type { Depth } from '../store/types';
 import type { PanelHost, WalkState } from '../walkthrough/controller';
-import { MapItemType, page, renderBackBar, renderCodebase, renderView, View } from './render';
+import { MapItemType, page, renderBackBar, renderCodebase, renderView, View, withRefs } from './render';
 import type { RepoMap } from '../store/types';
 
 /** A page in the tab's history, and how to show it again. */
@@ -110,7 +110,8 @@ export class LearnPanel implements PanelHost, vscode.Disposable {
     const next = { ...now, searching: false, examples };
     this.view = next;
     // Only that section changes, so the reader keeps their place.
-    this.patch('codebase', renderCodebase(next));
+    const refs = this.refIndex();
+    this.patch('codebase', withRefs(refs && { index: refs }, () => renderCodebase(next)));
   }
 
   /** Replaces one element of the page on show, once the page can take it. */

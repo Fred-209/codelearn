@@ -220,10 +220,15 @@ export type MapItemType = 'overview' | 'architecture' | 'part' | 'area' | 'flow'
 
 /** `refs`: the repo's files, so references in the text become links. */
 export function renderView(v: View, refs?: RefScope): string {
+  return withRefs(refs, () => renderViewIn(v));
+}
+
+/** Renders part of a page, such as a section patched in later, with references linked. */
+export function withRefs<T>(refs: RefScope | undefined, fn: () => T): T {
   const saved = scope;
   scope = refs;
   try {
-    return renderViewIn(v);
+    return fn();
   } finally {
     scope = saved;
   }
